@@ -54,6 +54,7 @@ export type RenderMarketingEmailOptions = {
   assetBaseUrl?: string
   trackingPixelUrl?: string
   wrapLink?: (url: string) => string
+  unsubscribeUrl?: string
 }
 
 export function newEmailBlockId() {
@@ -316,6 +317,12 @@ export function renderMarketingEmail(options: RenderMarketingEmailOptions) {
             </td>
           </tr>
         </table>
+        ${options.unsubscribeUrl
+          ? `<p style="margin:14px 0 0;text-align:center;font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:1.5;color:#94a3b8;">
+              You received this email because you are a contact in our CRM.
+              <a href="${escapeEmailHtml(options.unsubscribeUrl)}" style="color:${primary};text-decoration:underline;">Unsubscribe</a>
+            </p>`
+          : ""}
         ${pixel}
       </td>
     </tr>

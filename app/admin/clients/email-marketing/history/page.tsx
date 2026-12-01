@@ -27,8 +27,8 @@ interface BulkEmailRecipient {
   name: string
   email: string
   location?: string
-  status: "sent" | "delivered" | "failed" | "skipped" | "opened" | "clicked" | "bounced"
-  skipReason?: "duplicate" | "invalid_email" | "other"
+  status: "queued" | "sent" | "delivered" | "failed" | "skipped" | "opened" | "clicked" | "bounced" | "unsubscribed"
+  skipReason?: "duplicate" | "invalid_email" | "suppressed" | "unsubscribed" | "other"
   duplicateOfName?: string
   errorMessage?: string
   sentAt?: string
@@ -52,12 +52,15 @@ interface BulkEmailCampaign {
   failedCount: number
   skippedCount: number
   duplicateCount?: number
-  status: "draft" | "scheduled" | "sending" | "completed" | "completed_with_errors" | "failed"
+  suppressedCount?: number
+  queuedCount?: number
+  engine?: "listmonk" | "smtp"
+  status: "draft" | "ready" | "queued" | "scheduled" | "sending" | "paused" | "completed" | "completed_with_errors" | "failed"
   recipients?: BulkEmailRecipient[]
   createdAt: string
 }
 
-type CampaignReportTab = "failed" | "sent" | "delivered" | "opened" | "clicked" | "skipped" | "duplicates" | "all"
+type CampaignReportTab = "failed" | "sent" | "delivered" | "opened" | "clicked" | "skipped" | "duplicates" | "queued" | "all"
 
 function isDuplicateRecipient(recipient: BulkEmailRecipient) {
   return (
@@ -75,9 +78,10 @@ function percent(part: number, whole: number) {
 
 function statusBadge(status: string) {
   if (status === "completed") return "bg-emerald-50 text-emerald-700 border-emerald-200"
-  if (status === "sending" || status === "scheduled") return "bg-sky-50 text-sky-700 border-sky-200"
+  if (status === "sending" || status === "scheduled" || status === "queued") return "bg-sky-50 text-sky-700 border-sky-200"
+  if (status === "paused") return "bg-slate-50 text-slate-700 border-slate-200"
   if (status === "completed_with_errors") return "bg-amber-50 text-amber-800 border-amber-200"
-  if (status === "draft") return "bg-slate-50 text-slate-600 border-slate-200"
+  if (status === "draft" || status === "ready") return "bg-slate-50 text-slate-600 border-slate-200"
   return "bg-red-50 text-red-700 border-red-200"
 }
 
@@ -87,6 +91,7 @@ function recipientBadge(status: string, duplicate: boolean) {
   if (status === "opened") return "bg-sky-50 text-sky-700 border-sky-200"
   if (status === "delivered") return "bg-emerald-50 text-emerald-700 border-emerald-200"
   if (status === "sent") return "bg-green-50 text-green-700 border-green-200"
+  if (status === "queued") return "bg-sky-50 text-sky-700 border-sky-200"
   if (status === "failed") return "bg-red-50 text-red-700 border-red-200"
   return "bg-slate-50 text-slate-600 border-slate-200"
 }
@@ -108,7 +113,9 @@ function recipientDetail(recipient: BulkEmailRecipient) {
   if (recipient.status === "sent") {
     return recipient.sentAt ? `Sent ${new Date(recipient.sentAt).toLocaleString()}` : "Sent"
   }
+  if (recipient.status === "queued") return "Waiting in send queue"
   if (recipient.status === "failed") return "Send failed"
+  if (recipient.skipReason === "suppressed") return "Suppressed / unsubscribed"
   return "Skipped"
 }
 
@@ -141,6 +148,8 @@ export default function BulkEmailCampaignHistoryPage() {
     [],
   )
 
+  const [actionId, setActionId] = useState<string | null>(null)
+
   const loadCampaigns = useCallback(
     async (opts?: { silent?: boolean }) => {
       if (opts?.silent) setRefreshing(true)
@@ -160,6 +169,23 @@ export default function BulkEmailCampaignHistoryPage() {
     },
     [headers],
   )
+
+  const runCampaignAction = async (id: string, action: "pause" | "resume") => {
+    setActionId(id)
+    try {
+      const response = await fetch(`${API_URL}/api/stock/bulk-email/campaigns/${id}/${action}`, {
+        method: "POST",
+        headers,
+      })
+      const json = await response.json()
+      if (!response.ok) throw new Error(json.message || `Failed to ${action} campaign`)
+      await loadCampaigns({ silent: true })
+    } catch (actionError: any) {
+      setError(actionError.message || `Failed to ${action} campaign`)
+    } finally {
+      setActionId(null)
+    }
+  }
 
   useEffect(() => {
     void loadCampaigns()
@@ -349,6 +375,11 @@ export default function BulkEmailCampaignHistoryPage() {
                         <Badge variant="outline" className={statusBadge(item.status)}>
                           {item.status.replace(/_/g, " ")}
                         </Badge>
+                        {item.engine === "listmonk" ? (
+                          <Badge variant="outline" className="bg-indigo-50 text-indigo-700 border-indigo-200">
+                            Listmonk
+                          </Badge>
+                        ) : null}
                       </div>
                       <p className="mt-1 truncate text-sm text-foreground/80">{item.subject || "No subject"}</p>
                       <p className="mt-1 text-xs text-muted-foreground">
@@ -385,6 +416,28 @@ export default function BulkEmailCampaignHistoryPage() {
                     >
                       {showPreview ? "Hide preview" : "Preview email"}
                     </Button>
+                    {item.status === "queued" || item.status === "sending" ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={actionId === item._id}
+                        onClick={() => void runCampaignAction(item._id, "pause")}
+                      >
+                        {actionId === item._id ? "Pausing..." : "Pause"}
+                      </Button>
+                    ) : null}
+                    {item.status === "paused" ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={actionId === item._id}
+                        onClick={() => void runCampaignAction(item._id, "resume")}
+                      >
+                        {actionId === item._id ? "Resuming..." : "Resume"}
+                      </Button>
+                    ) : null}
                     <Button
                       type="button"
                       size="sm"
@@ -451,6 +504,7 @@ export default function BulkEmailCampaignHistoryPage() {
                               { key: "clicked", label: `Clicked (${uniqueClicks})` },
                               { key: "opened", label: `Opened (${opened})` },
                               { key: "sent", label: `Sent (${sent})` },
+                              { key: "queued", label: `Queued (${item.queuedCount || recipients.filter((row) => row.status === "queued").length})` },
                               { key: "failed", label: `Failed (${item.failedCount})` },
                               { key: "duplicates", label: `Duplicates (${duplicateCount})` },
                               { key: "skipped", label: `Skipped (${item.skippedCount})` },

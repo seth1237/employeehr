@@ -8,6 +8,24 @@ import { EmailCampaign } from "../models/EmailCampaign"
 import { Company } from "../models/Company"
 import { isAdminRole } from "./stock/stockShared"
 import emailService from "../services/email.service"
+import { enqueueEmailCampaign } from "../lib/emailCampaignQueue"
+import {
+  getListmonkStatus,
+  isListmonkEnabled,
+  launchListmonkCampaign,
+  listmonkFromEmail,
+  sendListmonkTest,
+  setListmonkCampaignStatus,
+  syncListmonkCampaignById,
+} from "../lib/listmonk"
+import {
+  hasValidMarketingEmail,
+  normalizeMarketingEmail,
+  recordEmailEvent,
+  suppressMarketingEmail,
+  suppressedEmailSet,
+  unsubscribeToken,
+} from "../lib/email-suppression"
 import {
   personalizeMarketingText,
   renderMarketingEmail,
@@ -88,6 +106,7 @@ export function renderCampaignHtml(params: {
   assetBaseUrl: string
   trackingPixelUrl?: string
   wrapLink?: (url: string) => string
+  unsubscribeUrl?: string
 }) {
   if (params.blocks.length > 0) {
     return renderMarketingEmail({
@@ -97,6 +116,7 @@ export function renderCampaignHtml(params: {
       assetBaseUrl: params.assetBaseUrl,
       trackingPixelUrl: params.trackingPixelUrl,
       wrapLink: params.wrapLink,
+      unsubscribeUrl: params.unsubscribeUrl,
     })
   }
   const fallback = String(params.htmlBody || "").trim()
@@ -105,6 +125,7 @@ export function renderCampaignHtml(params: {
     branding: params.branding,
     subject: params.subject,
     assetBaseUrl: params.assetBaseUrl,
+    unsubscribeUrl: params.unsubscribeUrl,
   })
   return renderMarketingEmail({
     blocks: [{ id: "legacy", type: "text", text: fallback.replace(/<[^>]+>/g, "") }],
@@ -112,7 +133,74 @@ export function renderCampaignHtml(params: {
     subject: params.subject,
     assetBaseUrl: params.assetBaseUrl,
     trackingPixelUrl: params.trackingPixelUrl,
+    wrapLink: params.wrapLink,
+    unsubscribeUrl: params.unsubscribeUrl,
   })
+}
+
+async function resolveLaunchAudience(
+  orgId: string,
+  filters: Record<string, any>,
+  selectedRecipientKeys: string[],
+) {
+  const { buildBulkSmsAudience } = await import("./stockController")
+  const audience = await buildBulkSmsAudience(orgId, filters || {}, "email")
+  const blocked = await suppressedEmailSet(orgId)
+  const selected = new Set(selectedRecipientKeys.map((key) => String(key)))
+  let matching = audience.clients
+  if (selected.size > 0) {
+    matching = matching.filter((row: any) => selected.has(String(row.key)))
+  }
+  const seen = new Map<string, { key: string; name: string }>()
+  const eligible: any[] = []
+  const duplicates: any[] = []
+  const suppressed: any[] = []
+  for (const row of matching) {
+    const email = normalizeMarketingEmail(String(row.email || ""))
+    if (!hasValidMarketingEmail(email)) continue
+    if (blocked.has(email)) {
+      suppressed.push(row)
+      continue
+    }
+    const existing = seen.get(email)
+    if (existing) {
+      duplicates.push({ ...row, duplicateOfKey: existing.key, duplicateOfName: existing.name })
+      continue
+    }
+    seen.set(email, { key: row.key, name: row.name })
+    eligible.push(row)
+  }
+  return {
+    matching: matching.length,
+    eligible,
+    duplicates,
+    suppressed,
+    regions: audience.meta?.regions || [],
+  }
+}
+
+function campaignWarnings(params: {
+  name: string
+  subject: string
+  blocks: EmailBlock[]
+  htmlBody?: string
+  eligibleCount: number
+  testConfirmed?: boolean
+  confirmCount?: number
+  forLaunch?: boolean
+}) {
+  const warnings: string[] = []
+  if (!params.name.trim()) warnings.push("Campaign name is required")
+  if (!params.subject.trim()) warnings.push("Subject is required")
+  if (params.blocks.length === 0 && !String(params.htmlBody || "").trim()) {
+    warnings.push("Email content is required")
+  }
+  if (params.eligibleCount === 0) warnings.push("No eligible recipients after suppression and duplicates")
+  if (params.forLaunch && !params.testConfirmed) warnings.push("Send a test email before launching")
+  if (params.forLaunch && Number(params.confirmCount) !== params.eligibleCount) {
+    warnings.push(`Type ${params.eligibleCount} to confirm the recipient count`)
+  }
+  return warnings
 }
 
 export class EmailMarketingController {
@@ -258,6 +346,20 @@ export class EmailMarketingController {
         role: "Lab Manager",
       })
 
+      if (isListmonkEnabled()) {
+        await sendListmonkTest({
+          to,
+          subject: personalizedSubject,
+          html,
+          fromEmail: listmonkFromEmail(branding),
+        })
+        return res.status(200).json({
+          success: true,
+          message: `Test email sent to ${to} via Listmonk`,
+          meta: { engine: "listmonk" },
+        })
+      }
+
       const sent = await emailService.sendEmail({
         to,
         subject: `[TEST] ${personalizedSubject}`,
@@ -318,6 +420,13 @@ export class EmailMarketingController {
             recipient.openedAt = new Date()
             campaign.openedCount = (campaign.openedCount || 0) + 1
             await campaign.save()
+            await recordEmailEvent({
+              orgId: campaign.org_id,
+              campaignId: String(campaign._id),
+              recipientKey: recipient.key,
+              email: recipient.email,
+              eventType: "opened",
+            })
           }
         }
       }
@@ -357,6 +466,16 @@ export class EmailMarketingController {
           }
         }
         await campaign.save()
+        if (recipient) {
+          await recordEmailEvent({
+            orgId: campaign.org_id,
+            campaignId: String(campaign._id),
+            recipientKey: recipient.key,
+            email: recipient.email,
+            eventType: "clicked",
+            url: target,
+          })
+        }
       }
     } catch (error) {
       console.error("[EmailMarketing] click tracking failed", error)
@@ -366,6 +485,424 @@ export class EmailMarketingController {
     }
     return res.redirect(302, target)
   }
+
+  static async getEngine(req: AuthenticatedRequest, res: Response) {
+    try {
+      const org_id = req.user?.org_id
+      if (!org_id) return res.status(401).json({ success: false, message: "Unauthorized" })
+      const data = await getListmonkStatus()
+      return res.status(200).json({ success: true, data })
+    } catch (error: any) {
+      return res.status(500).json({ success: false, message: error.message || "Failed to check email engine" })
+    }
+  }
+
+  static async validateLaunch(req: AuthenticatedRequest, res: Response) {
+    try {
+      const org_id = req.user?.org_id
+      if (!org_id) return res.status(401).json({ success: false, message: "Unauthorized" })
+      if (!isAdminRole(req.user?.role)) {
+        return res.status(403).json({ success: false, message: "Only admin/HR can validate campaigns" })
+      }
+      const name = String(req.body?.name || "").trim()
+      const subject = String(req.body?.subject || "").trim()
+      const blocks = sanitizeBlocks(req.body?.blocks)
+      const selectedRecipientKeys = Array.isArray(req.body?.selectedRecipientKeys)
+        ? req.body.selectedRecipientKeys.map((key: any) => String(key))
+        : []
+      const audience = await resolveLaunchAudience(org_id, req.body?.filters || {}, selectedRecipientKeys)
+      const engine = await getListmonkStatus()
+      const warnings = campaignWarnings({
+        name,
+        subject,
+        blocks,
+        htmlBody: req.body?.htmlBody,
+        eligibleCount: audience.eligible.length,
+      })
+      if (engine.engine === "listmonk" && !engine.connected) {
+        warnings.push(engine.error || "Listmonk is configured but unreachable")
+      }
+      return res.status(200).json({
+        success: true,
+        data: {
+          matching: audience.matching,
+          eligible: audience.eligible.length,
+          excluded: audience.suppressed.length,
+          duplicates: audience.duplicates.length,
+          engine,
+          warnings,
+          ready: warnings.length === 0,
+          preview: audience.eligible.slice(0, 8).map((row: any) => ({
+            name: row.name,
+            email: row.email,
+            contactName: row.contactName || row.contactPerson,
+          })),
+        },
+      })
+    } catch (error: any) {
+      return res.status(500).json({ success: false, message: error.message || "Failed to validate campaign" })
+    }
+  }
+
+  static async launchCampaign(req: AuthenticatedRequest, res: Response) {
+    try {
+      const org_id = req.user?.org_id
+      const userId = req.user?.userId
+      if (!org_id || !userId) return res.status(401).json({ success: false, message: "Unauthorized" })
+      if (!isAdminRole(req.user?.role)) {
+        return res.status(403).json({ success: false, message: "Only admin/HR can send bulk email campaigns" })
+      }
+
+      const name = String(req.body?.name || "").trim()
+      const subject = String(req.body?.subject || "").trim()
+      const htmlBody = String(req.body?.htmlBody || "").trim()
+      const blocks = sanitizeBlocks(req.body?.blocks)
+      const templateId = String(req.body?.templateId || "").trim()
+      const filters = req.body?.filters || {}
+      const selectedRecipientKeys = Array.isArray(req.body?.selectedRecipientKeys)
+        ? req.body.selectedRecipientKeys.map((key: any) => String(key))
+        : []
+      const testConfirmed = Boolean(req.body?.testConfirmed)
+      const confirmCount = Number(req.body?.confirmCount)
+
+      const audience = await resolveLaunchAudience(org_id, filters, selectedRecipientKeys)
+      const warnings = campaignWarnings({
+        name,
+        subject,
+        blocks,
+        htmlBody,
+        eligibleCount: audience.eligible.length,
+        testConfirmed,
+        confirmCount,
+        forLaunch: true,
+      })
+      if (warnings.length > 0) {
+        return res.status(400).json({ success: false, message: warnings[0], data: { warnings } })
+      }
+
+      const assetBaseUrl = publicApiBase(req)
+      const branding = await companyBranding(org_id, assetBaseUrl)
+      const renderedHtml = renderCampaignHtml({
+        blocks,
+        htmlBody,
+        branding,
+        subject,
+        assetBaseUrl,
+      })
+      const now = new Date()
+      const recipients = [
+        ...audience.eligible.map((row: any) => ({
+          key: row.key,
+          name: row.name,
+          email: normalizeMarketingEmail(row.email),
+          location: row.location,
+          contactName: row.contactName || row.contactPerson,
+          contactRole: row.contactRole,
+          status: "queued" as const,
+          queuedAt: now,
+        })),
+        ...audience.duplicates.map((row: any) => ({
+          key: row.key,
+          name: row.name,
+          email: normalizeMarketingEmail(row.email),
+          location: row.location,
+          contactName: row.contactName || row.contactPerson,
+          contactRole: row.contactRole,
+          status: "skipped" as const,
+          skipReason: "duplicate" as const,
+          duplicateOfKey: row.duplicateOfKey,
+          duplicateOfName: row.duplicateOfName,
+        })),
+        ...audience.suppressed.map((row: any) => ({
+          key: row.key,
+          name: row.name,
+          email: normalizeMarketingEmail(row.email),
+          location: row.location,
+          contactName: row.contactName || row.contactPerson,
+          contactRole: row.contactRole,
+          status: "skipped" as const,
+          skipReason: "suppressed" as const,
+        })),
+      ]
+
+      const useListmonk = isListmonkEnabled()
+      const campaign = await EmailCampaign.create({
+        org_id,
+        name,
+        subject,
+        htmlBody: renderedHtml,
+        blocks,
+        templateId: templateId || undefined,
+        filters,
+        audienceCount: audience.eligible.length,
+        queuedCount: audience.eligible.length,
+        skippedCount: audience.duplicates.length + audience.suppressed.length,
+        duplicateCount: audience.duplicates.length,
+        suppressedCount: audience.suppressed.length,
+        confirmCount: audience.eligible.length,
+        testConfirmed: true,
+        assetBaseUrl,
+        engine: useListmonk ? "listmonk" : "smtp",
+        status: "queued",
+        createdBy: String(userId),
+        recipients,
+      })
+
+      await Promise.all(
+        audience.eligible.map((row: any) =>
+          recordEmailEvent({
+            orgId: org_id,
+            campaignId: String(campaign._id),
+            recipientKey: row.key,
+            email: row.email,
+            eventType: "queued",
+          }),
+        ),
+      )
+
+      if (useListmonk) {
+        try {
+          const launched = await launchListmonkCampaign({
+            name,
+            subject,
+            html: renderCampaignHtml({
+              blocks,
+              htmlBody,
+              branding,
+              subject,
+              assetBaseUrl,
+              trackingPixelUrl: `${assetBaseUrl}/api/stock/public/email/open/${campaign._id}/{{ .Subscriber.Attribs.elevateKey }}`,
+              wrapLink: (url) =>
+                `${assetBaseUrl}/api/stock/public/email/click/${campaign._id}/{{ .Subscriber.Attribs.elevateKey }}?u=${encodeURIComponent(url)}`,
+              unsubscribeUrl: "{{ UnsubscribeURL }}",
+            }),
+            fromEmail: listmonkFromEmail(branding),
+            orgId: org_id,
+            recipients: audience.eligible.map((row: any) => ({
+              email: row.email,
+              name: row.name,
+              contactName: row.contactName || row.contactPerson,
+              contactRole: row.contactRole,
+              location: row.location,
+              key: row.key,
+            })),
+          })
+          campaign.listmonkCampaignId = launched.campaignId
+          campaign.listmonkListId = launched.listId
+          campaign.listmonkUuid = launched.uuid
+          campaign.listmonkStatus = launched.status
+          campaign.status = "sending"
+          await campaign.save()
+          return res.status(201).json({
+            success: true,
+            message: `Campaign started in Listmonk for ${audience.eligible.length} recipient${audience.eligible.length === 1 ? "" : "s"}`,
+            data: campaign,
+            meta: {
+              engine: "listmonk",
+              excluded: audience.suppressed.length,
+              duplicates: audience.duplicates.length,
+            },
+          })
+        } catch (error: any) {
+          campaign.status = "failed"
+          campaign.failedCount = audience.eligible.length
+          await campaign.save()
+          return res.status(502).json({
+            success: false,
+            message: error.message || "Listmonk rejected the campaign",
+            data: campaign,
+          })
+        }
+      }
+
+      const queued = await enqueueEmailCampaign(String(campaign._id), audience.eligible.length)
+      return res.status(201).json({
+        success: true,
+        message: `Campaign queued for ${audience.eligible.length} recipient${audience.eligible.length === 1 ? "" : "s"}`,
+        data: campaign,
+        meta: { queue: queued.mode, excluded: audience.suppressed.length, duplicates: audience.duplicates.length },
+      })
+    } catch (error: any) {
+      return res.status(500).json({
+        success: false,
+        message: error.message || "Failed to launch email campaign",
+      })
+    }
+  }
+
+  static async pauseCampaign(req: AuthenticatedRequest, res: Response) {
+    try {
+      const org_id = req.user?.org_id
+      if (!org_id) return res.status(401).json({ success: false, message: "Unauthorized" })
+      if (!isAdminRole(req.user?.role)) {
+        return res.status(403).json({ success: false, message: "Only admin/HR can pause campaigns" })
+      }
+      const campaign = await EmailCampaign.findOne({ _id: req.params.id, org_id })
+      if (!campaign) return res.status(404).json({ success: false, message: "Campaign not found" })
+      if (!["queued", "sending"].includes(campaign.status)) {
+        return res.status(400).json({ success: false, message: "Only queued or sending campaigns can be paused" })
+      }
+      if (campaign.engine === "listmonk" && campaign.listmonkCampaignId) {
+        await setListmonkCampaignStatus(campaign.listmonkCampaignId, "paused")
+        campaign.listmonkStatus = "paused"
+      }
+      campaign.status = "paused"
+      campaign.pausedAt = new Date()
+      await campaign.save()
+      return res.status(200).json({ success: true, message: "Campaign paused", data: campaign })
+    } catch (error: any) {
+      return res.status(500).json({ success: false, message: error.message || "Failed to pause campaign" })
+    }
+  }
+
+  static async resumeCampaign(req: AuthenticatedRequest, res: Response) {
+    try {
+      const org_id = req.user?.org_id
+      if (!org_id) return res.status(401).json({ success: false, message: "Unauthorized" })
+      if (!isAdminRole(req.user?.role)) {
+        return res.status(403).json({ success: false, message: "Only admin/HR can resume campaigns" })
+      }
+      const campaign = await EmailCampaign.findOne({ _id: req.params.id, org_id })
+      if (!campaign) return res.status(404).json({ success: false, message: "Campaign not found" })
+      if (campaign.status !== "paused") {
+        return res.status(400).json({ success: false, message: "Only paused campaigns can be resumed" })
+      }
+      if (campaign.engine === "listmonk" && campaign.listmonkCampaignId) {
+        await setListmonkCampaignStatus(campaign.listmonkCampaignId, "running")
+        campaign.listmonkStatus = "running"
+        campaign.status = "sending"
+        campaign.pausedAt = undefined
+        await campaign.save()
+        return res.status(200).json({ success: true, message: "Campaign resumed in Listmonk", data: campaign })
+      }
+      const remaining = campaign.recipients.filter((item) => item.status === "queued").length
+      campaign.status = remaining > 0 ? "queued" : "completed"
+      campaign.pausedAt = undefined
+      await campaign.save()
+      if (remaining > 0) {
+        await enqueueEmailCampaign(String(campaign._id), campaign.recipients.length)
+      }
+      return res.status(200).json({ success: true, message: "Campaign resumed", data: campaign })
+    } catch (error: any) {
+      return res.status(500).json({ success: false, message: error.message || "Failed to resume campaign" })
+    }
+  }
+
+  static async getCampaign(req: AuthenticatedRequest, res: Response) {
+    try {
+      const org_id = req.user?.org_id
+      if (!org_id) return res.status(401).json({ success: false, message: "Unauthorized" })
+      if (!isAdminRole(req.user?.role)) {
+        return res.status(403).json({ success: false, message: "Only admin/HR can view campaigns" })
+      }
+      if (isListmonkEnabled()) {
+        await syncListmonkCampaignById(String(req.params.id))
+      }
+      const campaign = await EmailCampaign.findOne({ _id: req.params.id, org_id }).lean()
+      if (!campaign) return res.status(404).json({ success: false, message: "Campaign not found" })
+      return res.status(200).json({ success: true, data: campaign })
+    } catch (error: any) {
+      return res.status(500).json({ success: false, message: error.message || "Failed to load campaign" })
+    }
+  }
+
+  static async unsubscribeGet(req: AuthenticatedRequest, res: Response) {
+    const { campaignId, recipientKey } = req.params
+    const token = String(req.query.t || "")
+    const expected = unsubscribeToken(campaignId, decodeURIComponent(recipientKey))
+    if (!token || token !== expected) {
+      return res.status(400).send(unsubscribePage("This unsubscribe link is invalid or expired."))
+    }
+    const campaign = await EmailCampaign.findById(campaignId).select("name org_id recipients")
+    const recipient = campaign?.recipients.find((item) => item.key === decodeURIComponent(recipientKey))
+    if (!campaign || !recipient) {
+      return res.status(404).send(unsubscribePage("We could not find this subscription."))
+    }
+    return res.status(200).send(
+      unsubscribePage(
+        `Unsubscribe ${recipient.email} from marketing emails?`,
+        true,
+        `/api/stock/public/email/unsubscribe/${encodeURIComponent(campaignId)}/${encodeURIComponent(recipient.key)}?t=${token}`,
+      ),
+    )
+  }
+
+  static async unsubscribePost(req: AuthenticatedRequest, res: Response) {
+    try {
+      const { campaignId, recipientKey } = req.params
+      const token = String(req.query.t || req.body?.t || "")
+      const key = decodeURIComponent(recipientKey)
+      const expected = unsubscribeToken(campaignId, key)
+      if (!token || token !== expected) {
+        return res.status(400).json({ success: false, message: "Invalid unsubscribe token" })
+      }
+      const campaign = await EmailCampaign.findById(campaignId)
+      if (!campaign) return res.status(404).json({ success: false, message: "Campaign not found" })
+      const recipient = campaign.recipients.find((item) => item.key === key)
+      const email = normalizeMarketingEmail(recipient?.email || String(req.body?.email || ""))
+      if (!email) return res.status(400).json({ success: false, message: "Email not found" })
+
+      await suppressMarketingEmail({
+        orgId: campaign.org_id,
+        email,
+        reason: "unsubscribed",
+        source: String(campaign._id),
+      })
+      if (recipient && recipient.status !== "unsubscribed") {
+        recipient.status = "unsubscribed"
+        recipient.skipReason = "unsubscribed"
+        await campaign.save()
+      }
+      await recordEmailEvent({
+        orgId: campaign.org_id,
+        campaignId: String(campaign._id),
+        recipientKey: key,
+        email,
+        eventType: "unsubscribed",
+      })
+      if (String(req.headers.accept || "").includes("application/json") || req.body?.oneClick) {
+        return res.status(200).json({ success: true, message: "Unsubscribed" })
+      }
+      return res.status(200).send(unsubscribePage("You have been unsubscribed from marketing emails."))
+    } catch (error: any) {
+      return res.status(500).json({ success: false, message: error.message || "Failed to unsubscribe" })
+    }
+  }
+}
+
+function unsubscribePage(message: string, confirm = false, action = "") {
+  const safe = String(message || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+  const safeAction = String(action || "").replace(/"/g, "&quot;")
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Unsubscribe</title>
+</head>
+<body style="margin:0;font-family:Arial,Helvetica,sans-serif;background:#f8fafc;color:#0f172a;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:48px 16px;">
+    <tr>
+      <td align="center">
+        <div style="max-width:440px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:28px 24px;text-align:center;">
+          <p style="margin:0 0 16px;font-size:16px;line-height:1.5;">${safe}</p>
+          ${
+            confirm
+              ? `<form method="POST" action="${safeAction}">
+                  <button type="submit" style="border:0;background:#0f766e;color:#fff;border-radius:8px;padding:10px 18px;font-size:14px;font-weight:700;cursor:pointer;">Unsubscribe</button>
+                </form>`
+              : ""
+          }
+        </div>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`
 }
 
 export { publicApiBase, companyBranding, sanitizeBlocks }

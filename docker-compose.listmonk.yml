@@ -1,0 +1,49 @@
+# Optional Listmonk stack for Elevate email marketing.
+# Does not replace existing VPS services. Do not use port 4134.
+#
+#   docker compose -f docker-compose.listmonk.yml up -d
+#   open http://127.0.0.1:9000
+#
+# Then create an API user in Listmonk and set LISTMONK_URL / USERNAME / TOKEN on the API.
+
+name: elevate-listmonk
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: listmonk
+      POSTGRES_PASSWORD: listmonk
+      POSTGRES_DB: listmonk
+    volumes:
+      - listmonk-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U listmonk"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    image: listmonk/listmonk:latest
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      LISTMONK_app__address: 0.0.0.0:9000
+      LISTMONK_db__host: db
+      LISTMONK_db__port: 5432
+      LISTMONK_db__user: listmonk
+      LISTMONK_db__password: listmonk
+      LISTMONK_db__database: listmonk
+      LISTMONK_db__ssl_mode: disable
+    command:
+      - sh
+      - -c
+      - ./listmonk --install --idempotent --yes && ./listmonk --upgrade --yes && ./listmonk
+
+volumes:
+  listmonk-data:

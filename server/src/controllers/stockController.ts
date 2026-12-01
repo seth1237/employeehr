@@ -38,13 +38,7 @@ import { Branch } from "../models/Branch";
 import { User } from "../models/User";
 import emailService from "../services/email.service";
 import { notifyTechnicalService } from "../lib/engineer-notify";
-import { personalizeMarketingText } from "../lib/marketing-email";
-import {
-  companyBranding,
-  publicApiBase,
-  renderCampaignHtml,
-  sanitizeBlocks,
-} from "./emailMarketingController";
+import { EmailMarketingController } from "./emailMarketingController";
 import {
   documentAttachmentEmail,
   ELEVATE_EMAIL,
@@ -431,7 +425,7 @@ function upsertBulkSmsClient(
   return row;
 }
 
-async function buildBulkSmsAudience(
+export async function buildBulkSmsAudience(
   orgId: string,
   filters: Record<string, any> = {},
   mode: "sms" | "email" = "sms"
@@ -4839,9 +4833,27 @@ export class StockController {
       }
 
       const audience = await buildBulkSmsAudience(org_id, req.query || {}, "email");
-      return res
-        .status(200)
-        .json({ success: true, data: audience.clients, meta: audience.meta });
+      const { suppressedEmailSet, normalizeMarketingEmail } = await import(
+        "../lib/email-suppression"
+      );
+      const blocked = await suppressedEmailSet(org_id);
+      const matching = audience.clients.length;
+      const eligible = audience.clients.filter(
+        (client: any) =>
+          !blocked.has(normalizeMarketingEmail(String(client.email || ""))),
+      );
+      return res.status(200).json({
+        success: true,
+        data: eligible,
+        meta: {
+          ...audience.meta,
+          matching,
+          validEmail: matching,
+          eligible: eligible.length,
+          excluded: matching - eligible.length,
+          suppressed: matching - eligible.length,
+        },
+      });
     } catch (error: any) {
       return res.status(500).json({
         success: false,
@@ -4864,6 +4876,11 @@ export class StockController {
         });
       }
 
+      const { isListmonkEnabled, syncListmonkCampaigns } = await import("../lib/listmonk");
+      if (isListmonkEnabled()) {
+        await syncListmonkCampaigns(org_id);
+      }
+
       const campaigns = await EmailCampaign.find({ org_id })
         .sort({ createdAt: -1 })
         .limit(30)
@@ -4878,203 +4895,7 @@ export class StockController {
   }
 
   static async sendBulkEmailCampaign(req: AuthenticatedRequest, res: Response) {
-    try {
-      const org_id = req.user?.org_id;
-      const userId = req.user?.userId;
-      if (!org_id || !userId)
-        return res
-          .status(401)
-          .json({ success: false, message: "Unauthorized" });
-      if (!isAdminRole(req.user?.role)) {
-        return res.status(403).json({
-          success: false,
-          message: "Only admin/HR can send bulk email campaigns",
-        });
-      }
-
-      const name = String(req.body?.name || "").trim();
-      const subject = String(req.body?.subject || "").trim();
-      const htmlBody = String(req.body?.htmlBody || "").trim();
-      const blocks = sanitizeBlocks(req.body?.blocks);
-      const templateId = String(req.body?.templateId || "").trim();
-      const filters = req.body?.filters || {};
-      const selectedRecipientKeys = Array.isArray(
-        req.body?.selectedRecipientKeys,
-      )
-        ? req.body.selectedRecipientKeys.map((key: any) => String(key))
-        : [];
-
-      if (!name)
-        return res
-          .status(400)
-          .json({ success: false, message: "Campaign name is required" });
-      if (!subject)
-        return res
-          .status(400)
-          .json({ success: false, message: "Subject is required" });
-      if (!htmlBody && blocks.length === 0)
-        return res
-          .status(400)
-          .json({ success: false, message: "Email content is required" });
-      if (name.length > 120)
-        return res.status(400).json({
-          success: false,
-          message: "Campaign name is too long (max 120 characters)",
-        });
-
-      const audience = await buildBulkSmsAudience(org_id, filters, "email");
-      let recipients = audience.clients;
-
-      if (selectedRecipientKeys.length > 0) {
-        const selected = new Set(selectedRecipientKeys);
-        recipients = recipients.filter((r) => selected.has(r.key));
-      }
-
-      if (recipients.length === 0) {
-        return res.status(400).json({
-          success: false,
-          message: "No valid email recipients found in audience",
-        });
-      }
-
-      const assetBaseUrl = publicApiBase(req);
-      const branding = await companyBranding(org_id, assetBaseUrl);
-      const renderedHtml = renderCampaignHtml({
-        blocks,
-        htmlBody,
-        branding,
-        subject,
-        assetBaseUrl,
-      });
-
-      const campaign = await EmailCampaign.create({
-        org_id,
-        name,
-        subject,
-        htmlBody: renderedHtml,
-        blocks,
-        templateId: templateId || undefined,
-        filters,
-        audienceCount: recipients.length,
-        status: "sending",
-        createdBy: String(userId),
-        recipients: recipients.map((r) => ({
-          key: r.key,
-          name: r.name,
-          email: r.email,
-          location: r.location,
-          contactName: r.contactName || r.contactPerson,
-          contactRole: r.contactRole,
-          status: "skipped",
-          skipReason: "other",
-        })),
-      });
-
-      setTimeout(async () => {
-        try {
-          const doc = await EmailCampaign.findById(campaign._id);
-          if (!doc) return;
-
-          let sentCount = 0;
-          let failedCount = 0;
-          let duplicateCount = 0;
-          const seenEmails = new Set<string>();
-
-          for (let index = 0; index < doc.recipients.length; index += 1) {
-            const recipient = doc.recipients[index];
-            const lowerEmail = String(recipient.email || "").toLowerCase();
-
-            if (seenEmails.has(lowerEmail)) {
-              recipient.status = "skipped";
-              recipient.skipReason = "duplicate";
-              duplicateCount += 1;
-              continue;
-            }
-            seenEmails.add(lowerEmail);
-
-            try {
-              const contactName = String(
-                recipient.contactName || recipient.name || "Customer",
-              );
-              const vars = {
-                contactName,
-                firstName: contactName.split(/\s+/).filter(Boolean)[0] || contactName,
-                clientName: recipient.name || "",
-                location: recipient.location || "",
-                role: String(recipient.contactRole || "Contact"),
-                email: lowerEmail,
-              };
-              const trackingBase = `${assetBaseUrl}/api/stock/public/email`;
-              const encodedKey = encodeURIComponent(recipient.key);
-              const html = personalizeMarketingText(
-                renderCampaignHtml({
-                  blocks,
-                  htmlBody: doc.htmlBody,
-                  branding,
-                  subject: doc.subject,
-                  assetBaseUrl,
-                  trackingPixelUrl: `${trackingBase}/open/${doc._id}/${encodedKey}`,
-                  wrapLink: (url) =>
-                    `${trackingBase}/click/${doc._id}/${encodedKey}?u=${encodeURIComponent(url)}`,
-                }),
-                vars,
-              );
-              const personalizedSubject = personalizeMarketingText(doc.subject, vars);
-
-              const isSent = await emailService.sendEmail({
-                to: lowerEmail,
-                subject: personalizedSubject,
-                html,
-                companyId: org_id,
-                mailKey: "sales",
-              });
-
-              if (isSent) {
-                recipient.status = "sent";
-                recipient.sentAt = new Date();
-                recipient.deliveredAt = new Date();
-                recipient.skipReason = undefined;
-                sentCount += 1;
-                console.log(`[EmailMarketing] Sent via SMTP to ${lowerEmail}`);
-              } else {
-                throw new Error("SMTP did not accept the message");
-              }
-            } catch (err: any) {
-              recipient.status = "failed";
-              recipient.errorMessage = err.message || "Provider error";
-              recipient.skipReason = undefined;
-              failedCount += 1;
-              console.error(`[EmailMarketing] Failed ${lowerEmail}:`, err.message || err);
-            }
-          }
-
-          console.log(
-            `[EmailMarketing] Campaign ${campaign._id} finished. Sent: ${sentCount}, Failed: ${failedCount}, Duplicates: ${duplicateCount}`,
-          );
-
-          doc.sentCount = sentCount;
-          doc.failedCount = failedCount;
-          doc.duplicateCount = duplicateCount;
-          doc.skippedCount = duplicateCount;
-          doc.deliveredCount = sentCount;
-          doc.status = failedCount > 0 ? "completed_with_errors" : "completed";
-          await doc.save();
-        } catch (error) {
-          console.error(`[EmailMarketing] Background job error:`, error);
-        }
-      }, 0);
-
-      return res.status(201).json({
-        success: true,
-        message: `Campaign queued for ${recipients.length} recipient${recipients.length === 1 ? "" : "s"}`,
-        data: campaign,
-      });
-    } catch (error: any) {
-      return res.status(500).json({
-        success: false,
-        message: error.message || "Failed to launch email campaign",
-      });
-    }
+    return EmailMarketingController.launchCampaign(req, res);
   }
 
   static async getBulkSmsCampaigns(req: AuthenticatedRequest, res: Response) {

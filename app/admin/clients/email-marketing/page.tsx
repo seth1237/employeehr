@@ -10,6 +10,14 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { History, Search, Users, ChevronDown, X } from "lucide-react"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { PageLoadingSkeleton, TableSkeleton } from "@/components/admin/ui/page-states"
 import {
   Popover,
@@ -56,8 +64,8 @@ interface BulkEmailRecipient {
   name: string
   email: string
   location?: string
-  status: "sent" | "delivered" | "failed" | "skipped" | "opened" | "clicked" | "bounced"
-  skipReason?: "duplicate" | "invalid_email" | "other"
+  status: "queued" | "sent" | "delivered" | "failed" | "skipped" | "opened" | "clicked" | "bounced" | "unsubscribed"
+  skipReason?: "duplicate" | "invalid_email" | "suppressed" | "unsubscribed" | "other"
   duplicateOfName?: string
   errorMessage?: string
   sentAt?: string
@@ -79,7 +87,10 @@ interface BulkEmailCampaign {
   failedCount: number
   skippedCount: number
   duplicateCount?: number
-  status: "draft" | "scheduled" | "sending" | "completed" | "completed_with_errors" | "failed"
+  suppressedCount?: number
+  queuedCount?: number
+  engine?: "listmonk" | "smtp"
+  status: "draft" | "ready" | "queued" | "scheduled" | "sending" | "paused" | "completed" | "completed_with_errors" | "failed"
   recipients?: BulkEmailRecipient[]
   createdAt: string
 }
@@ -172,6 +183,25 @@ function EmailMarketingInner() {
   const initialLoadDone = useRef(false)
   const [sending, setSending] = useState(false)
   const [clients, setClients] = useState<BulkEmailClient[]>([])
+  const [excludedCount, setExcludedCount] = useState(0)
+  const [testConfirmed, setTestConfirmed] = useState(false)
+  const [reviewOpen, setReviewOpen] = useState(false)
+  const [confirmTyped, setConfirmTyped] = useState("")
+  const [engine, setEngine] = useState<{
+    engine: "listmonk" | "smtp"
+    connected: boolean
+    url?: string
+    error?: string
+  } | null>(null)
+  const [reviewMeta, setReviewMeta] = useState<{
+    matching: number
+    eligible: number
+    excluded: number
+    duplicates: number
+    warnings: string[]
+    engine?: { engine: "listmonk" | "smtp"; connected: boolean }
+    preview: Array<{ name: string; email: string; contactName?: string }>
+  } | null>(null)
   const [regions, setRegions] = useState<string[]>([])
   const [quotationNumbers, setQuotationNumbers] = useState<string[]>([])
   const [campaigns, setCampaigns] = useState<BulkEmailCampaign[]>([])
@@ -318,6 +348,7 @@ function EmailMarketingInner() {
 
       const data = (json.data || []) as BulkEmailClient[]
       setClients(data)
+      setExcludedCount(Number(json.meta?.excluded || json.meta?.suppressed || 0))
       setRegions(json.meta?.regions || [])
       setQuotationNumbers(json.meta?.quotationNumbers || [])
       if (Array.isArray(json.meta?.contactRoles) && json.meta.contactRoles.length > 0) {
@@ -419,7 +450,22 @@ function EmailMarketingInner() {
 
   useEffect(() => {
     loadCampaigns().catch((campaignError) => setError(campaignError.message || "Failed to load campaigns"))
+    fetch(`${API_URL}/api/stock/bulk-email/engine`, { headers })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((json) => {
+        if (json?.data) setEngine(json.data)
+      })
+      .catch(() => undefined)
   }, [])
+
+  const sendingActive = campaigns.some((item) => item.status === "queued" || item.status === "sending")
+  useEffect(() => {
+    if (!sendingActive) return
+    const timer = window.setInterval(() => {
+      void loadCampaigns().catch(() => undefined)
+    }, 4000)
+    return () => window.clearInterval(timer)
+  }, [sendingActive])
 
   const toggleClient = (key: string) => {
     setSelectedKeys((prev) => {
@@ -442,16 +488,50 @@ function EmailMarketingInner() {
     })
   }
 
+  const openReview = async () => {
+    try {
+      setSending(true)
+      setError("")
+      setStatus("")
+      if (!campaign.name.trim()) throw new Error("Campaign name is required")
+      if (!campaign.subject.trim()) throw new Error("Subject is required")
+      if (campaign.blocks.length === 0) throw new Error("Add at least one content block")
+      if (selectedCount === 0) throw new Error("Select at least one client")
+
+      const response = await fetch(`${API_URL}/api/stock/bulk-email/campaigns/validate`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          name: campaign.name,
+          subject: campaign.subject,
+          blocks: campaign.blocks,
+          filters,
+          selectedRecipientKeys: Array.from(selectedKeys),
+          testConfirmed,
+        }),
+      })
+      const json = await response.json()
+      if (!response.ok) throw new Error(json.message || "Failed to review campaign")
+      setReviewMeta(json.data || null)
+      setConfirmTyped("")
+      setReviewOpen(true)
+    } catch (reviewError: any) {
+      setError(reviewError.message || "Failed to review campaign")
+    } finally {
+      setSending(false)
+    }
+  }
+
   const sendCampaign = async () => {
     try {
       setSending(true)
       setError("")
       setStatus("")
-
-      if (!campaign.name.trim()) throw new Error("Campaign name is required")
-      if (!campaign.subject.trim()) throw new Error("Subject is required")
-      if (campaign.blocks.length === 0) throw new Error("Add at least one content block")
-      if (selectedCount === 0) throw new Error("Select at least one client")
+      const eligible = reviewMeta?.eligible ?? selectedCount
+      if (!testConfirmed) throw new Error("Send a test email before launching")
+      if (Number(confirmTyped) !== eligible) {
+        throw new Error(`Type ${eligible} to confirm the recipient count`)
+      }
 
       const response = await fetch(`${API_URL}/api/stock/bulk-email/campaigns`, {
         method: "POST",
@@ -462,12 +542,16 @@ function EmailMarketingInner() {
           blocks: campaign.blocks,
           filters,
           selectedRecipientKeys: Array.from(selectedKeys),
+          testConfirmed: true,
+          confirmCount: eligible,
         }),
       })
       const json = await response.json()
-      if (!response.ok) throw new Error(json.message || "Failed to send campaign")
+      if (!response.ok) throw new Error(json.message || "Failed to queue campaign")
 
-      setStatus(json.message || "Campaign sent")
+      setStatus(json.message || "Campaign queued")
+      setReviewOpen(false)
+      setTestConfirmed(false)
       setCampaign({
         name: "",
         subject: getMarketingTemplates(branding).find((item) => item.id === "exhibition_followup")?.subject || "",
@@ -476,7 +560,7 @@ function EmailMarketingInner() {
       setSelectedKeys(new Set())
       await loadCampaigns()
     } catch (sendError: any) {
-      setError(sendError.message || "Failed to send campaign")
+      setError(sendError.message || "Failed to queue campaign")
     } finally {
       setSending(false)
     }
@@ -490,8 +574,17 @@ function EmailMarketingInner() {
             <p className="erp-page-eyebrow text-sm font-medium tracking-wide">Clients</p>
             <h1 className="text-xl font-semibold tracking-tight text-foreground">Email Marketing campaigns</h1>
             <p className="text-sm text-muted-foreground">
-              Build branded emails from blocks, hosted images, and ERP products. The live preview is the same HTML Nodemailer sends.
+              Build branded emails from CRM contacts. Listmonk sends the campaign when it is connected; otherwise Elevate uses SMTP.
             </p>
+            {engine ? (
+              <p className={`text-xs ${engine.engine === "listmonk" && engine.connected ? "text-emerald-700" : engine.engine === "listmonk" ? "text-amber-700" : "text-muted-foreground"}`}>
+                {engine.engine === "listmonk" && engine.connected
+                  ? `Sending via Listmonk${engine.url ? ` (${engine.url})` : ""}`
+                  : engine.engine === "listmonk"
+                    ? `Listmonk is configured but unreachable${engine.error ? `: ${engine.error}` : ""}`
+                    : "Listmonk is not configured — campaigns send through Elevate SMTP"}
+              </p>
+            ) : null}
           </div>
           <div className="flex flex-wrap gap-2">
             <Button asChild variant="outline">
@@ -520,8 +613,8 @@ function EmailMarketingInner() {
           </Card>
           <Card className="shadow-sm">
             <CardContent className="p-3">
-              <div className="text-xs uppercase tracking-wide text-muted-foreground">Regions</div>
-              <div className="mt-1 text-xl font-semibold" style={{ color: secondaryColor }}>{regions.length}</div>
+              <div className="text-xs uppercase tracking-wide text-muted-foreground">Suppressed</div>
+              <div className="mt-1 text-xl font-semibold" style={{ color: secondaryColor }}>{excludedCount}</div>
             </CardContent>
           </Card>
           <Card className="shadow-sm">
@@ -834,9 +927,16 @@ function EmailMarketingInner() {
                 subject={campaign.subject}
                 blocks={campaign.blocks}
                 onNameChange={(value) => setCampaign((prev) => ({ ...prev, name: value }))}
-                onSubjectChange={(value) => setCampaign((prev) => ({ ...prev, subject: value }))}
-                onBlocksChange={(blocks) => setCampaign((prev) => ({ ...prev, blocks }))}
-                onSend={() => void sendCampaign()}
+                onSubjectChange={(value) => {
+                  setTestConfirmed(false)
+                  setCampaign((prev) => ({ ...prev, subject: value }))
+                }}
+                onBlocksChange={(blocks) => {
+                  setTestConfirmed(false)
+                  setCampaign((prev) => ({ ...prev, blocks }))
+                }}
+                onSend={() => void openReview()}
+                onTestSent={() => setTestConfirmed(true)}
                 onSocialSaved={(social) => setBranding((prev) => ({ ...prev, ...social }))}
               />
             </CardContent>
@@ -864,14 +964,20 @@ function EmailMarketingInner() {
                         <p className="font-medium">{item.name}</p>
                         <p className="text-xs text-muted-foreground">{new Date(item.createdAt).toLocaleString()}</p>
                       </div>
-                      <Badge className={
-                        item.status === "completed" ? "bg-green-100 text-green-700" :
-                        item.status === "completed_with_errors" ? "bg-amber-100 text-amber-700" :
-                        item.status === "sending" ? "bg-blue-100 text-blue-700" :
-                        "bg-red-100 text-red-700"
-                      }>
-                        {item.status.replace(/_/g, " ")}
-                      </Badge>
+                      <div className="flex flex-col items-end gap-1">
+                        <Badge className={
+                          item.status === "completed" ? "bg-green-100 text-green-700" :
+                          item.status === "completed_with_errors" ? "bg-amber-100 text-amber-700" :
+                          item.status === "sending" || item.status === "queued" ? "bg-blue-100 text-blue-700" :
+                          item.status === "paused" ? "bg-slate-100 text-slate-700" :
+                          "bg-red-100 text-red-700"
+                        }>
+                          {item.status.replace(/_/g, " ")}
+                        </Badge>
+                        {item.engine === "listmonk" ? (
+                          <span className="text-[10px] uppercase tracking-wide text-indigo-700">Listmonk</span>
+                        ) : null}
+                      </div>
                     </div>
                     <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-muted-foreground sm:grid-cols-5">
                       <span>Total: {item.audienceCount}</span>
@@ -887,6 +993,91 @@ function EmailMarketingInner() {
           </Card>
         </div>
       </div>
+      <Dialog open={reviewOpen} onOpenChange={setReviewOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Review campaign</DialogTitle>
+            <DialogDescription>
+              Confirm the snapshot, recipient count, and that a test email was sent before this is handed to{" "}
+              {(reviewMeta?.engine?.engine || engine?.engine) === "listmonk" ? "Listmonk" : "the send queue"}.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <div className="rounded-lg border bg-muted/40 p-3">
+              <p className="font-medium">{campaign.name || "Untitled campaign"}</p>
+              <p className="text-muted-foreground">{campaign.subject}</p>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-lg border p-3">
+                <p className="text-xs uppercase tracking-wide text-muted-foreground">Eligible</p>
+                <p className="text-lg font-semibold">{reviewMeta?.eligible ?? selectedCount}</p>
+              </div>
+              <div className="rounded-lg border p-3">
+                <p className="text-xs uppercase tracking-wide text-muted-foreground">Excluded</p>
+                <p className="text-lg font-semibold">{reviewMeta?.excluded ?? excludedCount}</p>
+              </div>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Engine: {(reviewMeta?.engine?.engine || engine?.engine) === "listmonk" ? "Listmonk" : "Elevate SMTP"}
+            </p>
+            {(reviewMeta?.duplicates || 0) > 0 ? (
+              <p className="text-xs text-muted-foreground">{reviewMeta?.duplicates} duplicate emails will be skipped.</p>
+            ) : null}
+            {!testConfirmed ? (
+              <p className="text-sm text-amber-700">Send a test email from the composer before launching.</p>
+            ) : (
+              <p className="text-sm text-green-700">Test email confirmed for this draft.</p>
+            )}
+            {reviewMeta?.warnings?.length ? (
+              <ul className="list-disc space-y-1 pl-5 text-sm text-red-600">
+                {reviewMeta.warnings.map((warning) => (
+                  <li key={warning}>{warning}</li>
+                ))}
+              </ul>
+            ) : null}
+            {reviewMeta?.preview?.length ? (
+              <div className="rounded-lg border p-3">
+                <p className="mb-2 text-xs uppercase tracking-wide text-muted-foreground">Sample recipients</p>
+                <div className="space-y-1 text-xs text-muted-foreground">
+                  {reviewMeta.preview.map((row) => (
+                    <p key={`${row.email}-${row.name}`}>
+                      {row.contactName || row.name} · {row.email}
+                    </p>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            <div className="space-y-1">
+              <p className="text-sm font-medium">
+                Type {reviewMeta?.eligible ?? selectedCount} to confirm
+              </p>
+              <Input
+                inputMode="numeric"
+                value={confirmTyped}
+                onChange={(event) => setConfirmTyped(event.target.value.replace(/[^\d]/g, ""))}
+                placeholder={String(reviewMeta?.eligible ?? selectedCount)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setReviewOpen(false)} disabled={sending}>
+              Back
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void sendCampaign()}
+              disabled={
+                sending ||
+                !testConfirmed ||
+                Number(confirmTyped) !== (reviewMeta?.eligible ?? selectedCount)
+              }
+              style={{ backgroundColor: primaryColor }}
+            >
+              {sending ? "Queueing..." : "Confirm and queue"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

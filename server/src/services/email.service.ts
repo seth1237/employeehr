@@ -25,6 +25,8 @@ interface EmailOptions {
     content: Buffer;
     contentType?: string;
   }>;
+  headers?: Record<string, string>;
+  acceptedMessageId?: { id?: string };
 }
 
 class EmailService {
@@ -77,6 +79,7 @@ class EmailService {
         subject: options.subject,
         html: options.html,
         text: options.text || "",
+        headers: options.headers,
         attachments: options.attachments?.map((file) => ({
           filename: file.filename,
           content: file.content,
@@ -85,6 +88,7 @@ class EmailService {
       });
 
       console.log("Email sent successfully:", info.messageId);
+      if (options.acceptedMessageId) options.acceptedMessageId.id = String(info.messageId || "")
       return true;
     } catch (error) {
       console.error("Email send error:", error);
@@ -96,21 +100,22 @@ class EmailService {
           const { transporter, fromAddress, fromName } =
             emailTransportResolver.resolveTransporter(null);
 
-          await transporter.sendMail({
+          const retryInfo = await transporter.sendMail({
             from: `"${fromName}" <${fromAddress}>`,
             to: options.to,
             cc: options.cc,
             subject: options.subject,
             html: options.html,
             text: options.text || "",
+            headers: options.headers,
             attachments: options.attachments?.map((file) => ({
               filename: file.filename,
               content: file.content,
               contentType: file.contentType || "application/pdf",
             })),
           });
-
-          console.log("Email sent successfully with system fallback");
+          console.log("Email sent successfully with system fallback:", retryInfo.messageId);
+          if (options.acceptedMessageId) options.acceptedMessageId.id = String(retryInfo.messageId || "")
           return true;
         } catch (fallbackError) {
           console.error("System email fallback also failed:", fallbackError);

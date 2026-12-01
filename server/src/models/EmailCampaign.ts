@@ -7,13 +7,24 @@ interface IEmailRecipient {
   location?: string
   contactName?: string
   contactRole?: string
-  status: "sent" | "delivered" | "failed" | "skipped" | "opened" | "clicked" | "bounced"
-  skipReason?: "duplicate" | "invalid_email" | "other"
+  status:
+    | "queued"
+    | "sent"
+    | "delivered"
+    | "failed"
+    | "skipped"
+    | "opened"
+    | "clicked"
+    | "bounced"
+    | "unsubscribed"
+  skipReason?: "duplicate" | "invalid_email" | "suppressed" | "unsubscribed" | "other"
   duplicateOfKey?: string
   duplicateOfName?: string
   providerMessageId?: string
   providerRawResponse?: string
   errorMessage?: string
+  attempts?: number
+  queuedAt?: Date
   sentAt?: Date
   deliveredAt?: Date
   openedAt?: Date
@@ -42,7 +53,27 @@ export interface IEmailCampaign {
   failedCount: number
   skippedCount: number
   duplicateCount?: number
-  status: "draft" | "scheduled" | "sending" | "completed" | "completed_with_errors" | "failed"
+  suppressedCount?: number
+  queuedCount?: number
+  confirmCount?: number
+  testConfirmed?: boolean
+  assetBaseUrl?: string
+  engine?: "listmonk" | "smtp"
+  listmonkCampaignId?: number
+  listmonkListId?: number
+  listmonkUuid?: string
+  listmonkStatus?: string
+  status:
+    | "draft"
+    | "ready"
+    | "queued"
+    | "scheduled"
+    | "sending"
+    | "paused"
+    | "completed"
+    | "completed_with_errors"
+    | "failed"
+  pausedAt?: Date
   recipients: IEmailRecipient[]
   createdBy: string
   scheduledAt?: Date
@@ -60,15 +91,30 @@ const emailRecipientSchema = new Schema<IEmailRecipient>(
     contactRole: { type: String },
     status: {
       type: String,
-      enum: ["sent", "delivered", "failed", "skipped", "opened", "clicked", "bounced"],
+      enum: [
+        "queued",
+        "sent",
+        "delivered",
+        "failed",
+        "skipped",
+        "opened",
+        "clicked",
+        "bounced",
+        "unsubscribed",
+      ],
       required: true,
     },
-    skipReason: { type: String, enum: ["duplicate", "invalid_email", "other"] },
+    skipReason: {
+      type: String,
+      enum: ["duplicate", "invalid_email", "suppressed", "unsubscribed", "other"],
+    },
     duplicateOfKey: { type: String },
     duplicateOfName: { type: String },
     providerMessageId: { type: String },
     providerRawResponse: { type: String },
     errorMessage: { type: String },
+    attempts: { type: Number, default: 0, min: 0 },
+    queuedAt: { type: Date },
     sentAt: { type: Date },
     deliveredAt: { type: Date },
     openedAt: { type: Date },
@@ -107,12 +153,33 @@ const emailCampaignSchema = new Schema<IEmailCampaign>(
     failedCount: { type: Number, default: 0, min: 0 },
     skippedCount: { type: Number, default: 0, min: 0 },
     duplicateCount: { type: Number, default: 0, min: 0 },
+    suppressedCount: { type: Number, default: 0, min: 0 },
+    queuedCount: { type: Number, default: 0, min: 0 },
+    confirmCount: { type: Number, default: 0, min: 0 },
+    testConfirmed: { type: Boolean, default: false },
+    assetBaseUrl: { type: String, default: "" },
+    engine: { type: String, enum: ["listmonk", "smtp"], default: "smtp" },
+    listmonkCampaignId: { type: Number },
+    listmonkListId: { type: Number },
+    listmonkUuid: { type: String, default: "" },
+    listmonkStatus: { type: String, default: "" },
     status: {
       type: String,
-      enum: ["draft", "scheduled", "sending", "completed", "completed_with_errors", "failed"],
+      enum: [
+        "draft",
+        "ready",
+        "queued",
+        "scheduled",
+        "sending",
+        "paused",
+        "completed",
+        "completed_with_errors",
+        "failed",
+      ],
       default: "draft",
       index: true,
     },
+    pausedAt: { type: Date },
     recipients: { type: [emailRecipientSchema], default: [] },
     createdBy: { type: String, required: true },
     scheduledAt: { type: Date },

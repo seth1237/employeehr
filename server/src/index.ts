@@ -373,6 +373,9 @@ async function startServer() {
       }
     }
 
+    const { startEmailCampaignWorker } = await import("./lib/emailCampaignQueue")
+    void startEmailCampaignWorker()
+
     server.listen(PORT, () => {
       console.log(`✅ Server running on port ${PORT}`)
       console.log(`🔌 WebRTC signaling service initialized`)

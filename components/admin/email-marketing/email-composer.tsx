@@ -99,6 +99,7 @@ export function EmailComposer({
   onSubjectChange,
   onBlocksChange,
   onSend,
+  onTestSent,
   onSocialSaved,
 }: {
   branding: MarketingBranding
@@ -115,6 +116,7 @@ export function EmailComposer({
   onSubjectChange: (value: string) => void
   onBlocksChange: (blocks: EmailBlock[]) => void
   onSend: () => void
+  onTestSent?: () => void
   onSocialSaved?: (social: Pick<MarketingBranding, "website" | "instagram" | "facebook" | "linkedin">) => void
 }) {
   const templates = useMemo(() => getMarketingTemplates(branding), [branding])
@@ -293,6 +295,7 @@ export function EmailComposer({
       const json = await response.json()
       if (!response.ok) throw new Error(json.message || "Test send failed")
       setTestStatus(json.message || "Test email sent")
+      onTestSent?.()
     } catch (error: any) {
       setTestStatus(error.message || "Test send failed")
     } finally {
@@ -539,7 +542,7 @@ export function EmailComposer({
 
         <Button className="w-full" onClick={onSend} disabled={sending} style={{ backgroundColor: branding.primaryColor || "#0f766e" }}>
           <Send className="mr-2 h-4 w-4" />
-          {sending ? "Sending campaign..." : `Send to ${selectedCount} recipient${selectedCount === 1 ? "" : "s"}`}
+          {sending ? "Queueing campaign..." : `Review and send to ${selectedCount} recipient${selectedCount === 1 ? "" : "s"}`}
         </Button>
       </div>
 

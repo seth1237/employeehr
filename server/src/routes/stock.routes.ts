@@ -55,6 +55,14 @@ router.get(
   "/public/email/click/:campaignId/:recipientKey",
   EmailMarketingController.trackClick,
 );
+router.get(
+  "/public/email/unsubscribe/:campaignId/:recipientKey",
+  EmailMarketingController.unsubscribeGet,
+);
+router.post(
+  "/public/email/unsubscribe/:campaignId/:recipientKey",
+  EmailMarketingController.unsubscribePost,
+);
 
 router.use(authMiddleware, orgMiddleware, tenantIsolation);
 
@@ -143,8 +151,13 @@ router.post("/bulk-sms/campaigns", StockController.sendBulkSmsCampaign);
 
 // Email Marketing
 router.get("/bulk-email/audience", StockController.getBulkEmailAudience);
+router.get("/bulk-email/engine", EmailMarketingController.getEngine);
 router.get("/bulk-email/campaigns", StockController.getBulkEmailCampaigns);
-router.post("/bulk-email/campaigns", StockController.sendBulkEmailCampaign);
+router.post("/bulk-email/campaigns", EmailMarketingController.launchCampaign);
+router.post("/bulk-email/campaigns/validate", EmailMarketingController.validateLaunch);
+router.get("/bulk-email/campaigns/:id", EmailMarketingController.getCampaign);
+router.post("/bulk-email/campaigns/:id/pause", EmailMarketingController.pauseCampaign);
+router.post("/bulk-email/campaigns/:id/resume", EmailMarketingController.resumeCampaign);
 router.post("/bulk-email/preview", EmailMarketingController.preview);
 router.post("/bulk-email/test", EmailMarketingController.sendTest);
 router.put("/bulk-email/social-profiles", EmailMarketingController.saveSocialProfiles);

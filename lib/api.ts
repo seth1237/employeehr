@@ -2082,6 +2082,18 @@ export const crmApi = {
   },
 };
 
+export const pushApi = {
+  getPublicKey: () => client.get<{ publicKey: string }>("/api/push/vapid-public-key"),
+  status: () => client.get<{ enabled: boolean; devices: number }>("/api/push/status"),
+  subscribe: (data: {
+    endpoint: string
+    keys: { p256dh: string; auth: string }
+    platform?: string
+  }) => client.post<{ id: string }>("/api/push/subscribe", data),
+  unsubscribe: (endpoint?: string) =>
+    client.delete(`/api/push/subscribe${endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : ""}`),
+}
+
 export const engineeringApi = {
   getDashboard: () => client.get<any>("/api/engineering/dashboard"),
   getNotificationSettings: () => client.get<any>("/api/engineering/settings"),

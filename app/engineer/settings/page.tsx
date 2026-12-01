@@ -1,7 +1,13 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { engineeringApi } from "@/lib/api"
+import { engineeringApi, pushApi } from "@/lib/api"
+import {
+  disablePushNotifications,
+  enablePushNotifications,
+  notificationPermission,
+  pushSupported,
+} from "@/lib/push-client"
 import { PageLoadingSkeleton } from "@/components/admin/ui/page-states"
 import { EngineerHeader, EngineerPage } from "@/components/engineer/engineer-ui"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -25,19 +31,51 @@ export default function EngineerSettingsPage() {
   const [leadAlwaysEmailed, setLeadAlwaysEmailed] = useState(false)
   const [email, setEmail] = useState("")
   const [prefs, setPrefs] = useState<EngineerNotifyPrefs>(defaultEngineerNotifyPrefs)
+  const [pushEnabled, setPushEnabled] = useState(false)
+  const [pushBusy, setPushBusy] = useState(false)
+  const [pushError, setPushError] = useState("")
 
   useEffect(() => {
-    engineeringApi
-      .getNotificationSettings()
-      .then((res) => {
-        const data = res.data || res
-        if (data?.prefs) setPrefs({ ...defaultEngineerNotifyPrefs(), ...data.prefs, types: { ...defaultEngineerNotifyPrefs().types, ...(data.prefs.types || {}) } })
+    Promise.all([
+      engineeringApi.getNotificationSettings().catch(() => ({ data: null })),
+      pushApi.status().catch(() => ({ data: { enabled: false, devices: 0 } })),
+    ])
+      .then(([settingsRes, pushRes]) => {
+        const data = settingsRes.data || settingsRes
+        if (data?.prefs) {
+          setPrefs({
+            ...defaultEngineerNotifyPrefs(),
+            ...data.prefs,
+            types: { ...defaultEngineerNotifyPrefs().types, ...(data.prefs.types || {}) },
+          })
+        }
         setLeadAlwaysEmailed(Boolean(data?.leadAlwaysEmailed))
         setEmail(String(data?.email || ""))
+        setPushEnabled(Boolean(pushRes.data?.enabled) && notificationPermission() === "granted")
       })
       .catch(() => undefined)
       .finally(() => setLoading(false))
   }, [])
+
+  const togglePush = async (on: boolean) => {
+    setPushBusy(true)
+    setPushError("")
+    try {
+      if (on) {
+        await enablePushNotifications()
+        setPushEnabled(true)
+        toast({ title: "Phone alerts on" })
+      } else {
+        await disablePushNotifications()
+        setPushEnabled(false)
+        toast({ title: "Phone alerts off" })
+      }
+    } catch (error: any) {
+      setPushError(error?.message || "Could not update phone alerts")
+    } finally {
+      setPushBusy(false)
+    }
+  }
 
   const save = async () => {
     setSaving(true)
@@ -66,7 +104,44 @@ export default function EngineerSettingsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Notifications</CardTitle>
+          <CardTitle className="text-base">Phone and desktop alerts</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-sm text-slate-600">
+            After you install this app, allow alerts so a new ticket, assigned job, or update still reaches you when the app is closed. Email is still sent.
+          </p>
+          {!pushSupported() ? (
+            <p className="text-sm text-amber-800">
+              This browser cannot show push alerts. On iPhone, add the app to the Home Screen first, then open it from there.
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                className="h-11"
+                disabled={pushBusy || (pushEnabled && notificationPermission() === "granted")}
+                onClick={() => void togglePush(true)}
+              >
+                {pushBusy ? "Updating…" : pushEnabled ? "Alerts enabled" : "Enable phone alerts"}
+              </Button>
+              {pushEnabled ? (
+                <Button
+                  className="h-11"
+                  variant="outline"
+                  disabled={pushBusy}
+                  onClick={() => void togglePush(false)}
+                >
+                  Turn off
+                </Button>
+              ) : null}
+            </div>
+          )}
+          {pushError ? <p className="text-sm text-rose-700">{pushError}</p> : null}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Email notifications</CardTitle>
         </CardHeader>
         <CardContent className="space-y-5">
           {email ? (

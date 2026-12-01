@@ -984,6 +984,7 @@ export class CrmController {
         message: ticket.title || "A fault report was raised",
         related_entity_type: "ticket",
         related_entity_id: String(ticket._id),
+        href: "/engineer/requests",
       }).catch(() => undefined)
       return res.status(201).json({ success: true, data: ticket })
     } catch (error) {

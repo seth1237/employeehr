@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { Download, Monitor } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { FieldPushPrompt } from "@/components/pwa/field-push-prompt"
 import {
   capturePwaInstallPrompt,
   getDeferredPwaPrompt,
@@ -77,7 +78,7 @@ export function FieldPwa({ manifest, appName, themeColor = "#0f766e" }: Props) {
     return subscribePwaInstall(sync)
   }, [appName, manifest, themeColor])
 
-  if (installed) return null
+  if (installed) return <FieldPushPrompt appName={appName} />
 
   const install = async () => {
     const prompt = installEvent || getDeferredPwaPrompt()
@@ -102,16 +103,19 @@ export function FieldPwa({ manifest, appName, themeColor = "#0f766e" }: Props) {
       : `Install ${appName} on this device so it opens like an app.`
 
   return (
-    <div className="border-b border-slate-200 bg-white px-3 py-2">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-xs text-slate-600 sm:text-sm">{copy}</p>
-        {installEvent ? (
-          <Button size="sm" className="h-8 shrink-0 gap-1.5" onClick={() => void install()} disabled={busy}>
-            {desktop ? <Monitor className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
-            {busy ? "Opening…" : actionLabel}
-          </Button>
-        ) : null}
+    <>
+      <div className="border-b border-slate-200 bg-white px-3 py-2">
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-xs text-slate-600 sm:text-sm">{copy}</p>
+          {installEvent ? (
+            <Button size="sm" className="h-8 shrink-0 gap-1.5" onClick={() => void install()} disabled={busy}>
+              {desktop ? <Monitor className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
+              {busy ? "Opening…" : actionLabel}
+            </Button>
+          ) : null}
+        </div>
       </div>
-    </div>
+      <FieldPushPrompt appName={appName} />
+    </>
   )
 }

@@ -81,6 +81,7 @@ import projectRoutes from "./routes/project.routes"
 import procurementRoutes from "./routes/procurement.routes"
 import { isProcurementEnabled } from "./lib/moduleFlags"
 import engineeringRoutes from "./routes/engineering.routes"
+import pushRoutes from "./routes/push.routes"
 import { MachineQrController } from "./controllers/machineQrController"
 import { startCftIngestScheduler } from "./services/cft/cftIngestScheduler"
 import { startMaintenanceScheduler } from "./jobs/maintenanceScheduler"
@@ -321,6 +322,7 @@ if (isProcurementEnabled()) {
   })
 }
 app.use("/api/engineering", engineeringRoutes)
+app.use("/api/push", pushRoutes)
 
 // 404 handler
 app.use((_req, res) => {

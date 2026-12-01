@@ -1,6 +1,16 @@
 import { User } from "../models/User"
 import { Notification } from "../models/Notification"
 import emailService from "../services/email.service"
+import { sendPushToUsers } from "./web-push"
+
+function hrefForNotifyType(type: EngineerNotifyType) {
+  if (type === "ticketAssigned") return "/engineer/requests"
+  if (type === "expenseUpdates") return "/engineer/expenses"
+  if (type === "toolUpdates") return "/engineer/tools"
+  if (type === "leaveApproval") return "/engineer/leave"
+  if (type === "scheduledReminder") return "/engineer/duties"
+  return "/engineer/work-orders"
+}
 
 export const ENGINEER_NOTIFY_TYPES = [
   "assignedDuty",
@@ -86,7 +96,9 @@ export async function notifyTechnicalService(params: {
   ])
 
   const emailed = new Set<string>()
-  const html = params.html || wrapHtml(params.title, params.message, params.href)
+  const pushIds: string[] = []
+  const href = params.href || hrefForNotifyType(params.type)
+  const html = params.html || wrapHtml(params.title, params.message, href)
 
   for (const user of recipients) {
     const id = String(user._id)
@@ -101,6 +113,7 @@ export async function notifyTechnicalService(params: {
       related_entity_type: params.related_entity_type,
       related_entity_id: params.related_entity_id,
     }).catch(() => undefined)
+    pushIds.push(id)
     if (user.email) {
       await emailService
         .sendEmail({
@@ -128,6 +141,7 @@ export async function notifyTechnicalService(params: {
         related_entity_id: params.related_entity_id,
       }).catch(() => undefined)
     }
+    if (!pushIds.includes(id)) pushIds.push(id)
     if (lead.email && !emailed.has(id)) {
       await emailService
         .sendEmail({
@@ -139,5 +153,15 @@ export async function notifyTechnicalService(params: {
         .catch(() => false)
       emailed.add(id)
     }
+  }
+
+  if (pushIds.length) {
+    void sendPushToUsers(pushIds, {
+      title: params.title,
+      body: params.message,
+      url: href,
+      type: params.type,
+      tag: params.related_entity_id ? `${params.type}-${params.related_entity_id}` : params.type,
+    }).catch(() => undefined)
   }
 }

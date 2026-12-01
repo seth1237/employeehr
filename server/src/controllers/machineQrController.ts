@@ -10,6 +10,7 @@ import { StockInvoice } from "../models/StockInvoice";
 import { StockProduct } from "../models/StockProduct";
 import { Ticket } from "../models/Ticket";
 import emailService from "../services/email.service";
+import { notifyTechnicalService } from "../lib/engineer-notify";
 import {
   renderCalloutBox,
   renderCompanyBrandedEmail,
@@ -422,6 +423,9 @@ export class MachineQrController {
         await machine.save();
       }
 
+      const typeLabel =
+        type === "breakdown" ? "Breakdown report" : type === "product_order" ? "Product order" : "Service request"
+      const facility = String(machine.client?.name || machine.installationLocation || "").trim()
       void notifyQrRequest({
         orgId: String(machine.org_id),
         type,
@@ -437,6 +441,22 @@ export class MachineQrController {
       }).catch((error) => {
         console.error("QR request email failed:", error);
       });
+      void notifyTechnicalService({
+        org_id: String(machine.org_id),
+        type: "ticketAssigned",
+        title: `New ${typeLabel.toLowerCase()}`,
+        message: [
+          ticket.title || typeLabel,
+          machine.productName,
+          facility,
+          contactName ? `from ${contactName}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        related_entity_type: "ticket",
+        related_entity_id: String(ticket._id),
+        href: "/engineer/requests",
+      }).catch(() => undefined)
 
       return res.status(201).json({
         success: true,

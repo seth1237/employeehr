@@ -183,6 +183,13 @@ const companySchema = new Schema<ICompany>(
           fromEmail: { type: String, default: "" },
         },
       ],
+      listmonk: {
+        enabled: { type: Boolean, default: false },
+        url: { type: String, default: "" },
+        apiUser: { type: String, default: "" },
+        apiToken: { type: String, default: "" },
+        fromEmail: { type: String, default: "" },
+      },
     },
     invoiceSettings: {
       invoiceEmail: { type: String },

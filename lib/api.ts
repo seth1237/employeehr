@@ -705,6 +705,13 @@ export const companyApi = {
       username?: string;
       password?: string;
     };
+    listmonk?: {
+      enabled?: boolean;
+      url?: string;
+      apiUser?: string;
+      apiToken?: string;
+      fromEmail?: string;
+    };
   }) => {
     const payload = {
       enabled: data.enabled,
@@ -718,6 +725,7 @@ export const companyApi = {
         username: data.smtp?.username ?? data.smtpUsername ?? data.smtpUser,
         password: data.smtp?.password ?? data.smtpPassword,
       },
+      listmonk: data.listmonk,
     };
 
     return client.post<any>("/api/company/email-config", payload);

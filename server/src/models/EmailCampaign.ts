@@ -188,6 +188,7 @@ const emailCampaignSchema = new Schema<IEmailCampaign>(
 )
 
 emailCampaignSchema.index({ org_id: 1, createdAt: -1 })
+emailCampaignSchema.index({ org_id: 1, listmonkCampaignId: 1 })
 emailCampaignSchema.index({ "recipients.providerMessageId": 1 })
 emailCampaignSchema.index({ "recipients.email": 1 })
 

@@ -1,17 +1,22 @@
+import { Company } from "../models/Company"
 import { EmailCampaign } from "../models/EmailCampaign"
+import { ListmonkTenantMap } from "../models/ListmonkTenantMap"
+import { decryptSecret } from "../utils/encryption"
 
-const PASSTHROUGH_TEMPLATE = "Elevate raw HTML"
-const TEST_LIST_NAME = "Elevate ERP tests"
-
-type ListmonkConfig = {
+export type ListmonkConfig = {
   url: string
   username: string
   token: string
+  fromEmail?: string
+  publicUrl?: string
+  authMode: "token" | "basic"
+  source: "tenant" | "system"
 }
 
 export type ListmonkEngineStatus = {
   engine: "listmonk" | "smtp"
   connected: boolean
+  source?: "tenant" | "system"
   url?: string
   error?: string
 }
@@ -25,7 +30,14 @@ export type ListmonkSubscriberInput = {
   key?: string
 }
 
-function listmonkConfig(): ListmonkConfig | null {
+const PASSTHROUGH_TEMPLATE = "Elevate raw HTML"
+const urlCache = new Map<string, string>()
+
+function authMode(): "token" | "basic" {
+  return String(process.env.LISTMONK_AUTH || "token").toLowerCase() === "basic" ? "basic" : "token"
+}
+
+function systemListmonkConfig(): ListmonkConfig | null {
   const url = String(process.env.LISTMONK_URL || "").replace(/\/$/, "").trim()
   const username = String(
     process.env.LISTMONK_API_USER ||
@@ -41,31 +53,88 @@ function listmonkConfig(): ListmonkConfig | null {
   ).trim()
   const disabled = String(process.env.LISTMONK_ENABLED || "true").toLowerCase() === "false"
   if (disabled || !url || !username || !token) return null
-  return { url, username, token }
+  return {
+    url,
+    username,
+    token,
+    fromEmail: String(process.env.LISTMONK_FROM_EMAIL || "").trim() || undefined,
+    publicUrl: String(process.env.LISTMONK_PUBLIC_URL || "").replace(/\/$/, "").trim() || undefined,
+    authMode: authMode(),
+    source: "system",
+  }
+}
+
+function tenantListmonkConfig(company: {
+  emailConfig?: {
+    listmonk?: {
+      enabled?: boolean
+      url?: string
+      apiUser?: string
+      apiToken?: string
+      fromEmail?: string
+    }
+  }
+} | null): ListmonkConfig | null {
+  const row = company?.emailConfig?.listmonk
+  if (!row || row.enabled === false) return null
+  const url = String(row.url || "").replace(/\/$/, "").trim()
+  const username = String(row.apiUser || "").trim()
+  const token = String(row.apiToken ? decryptSecret(row.apiToken) : "").trim()
+  if (!url || !username || !token) return null
+  return {
+    url,
+    username,
+    token,
+    fromEmail: String(row.fromEmail || "").trim() || undefined,
+    authMode: authMode(),
+    source: "tenant",
+  }
+}
+
+export async function resolveListmonkConfig(orgId?: string): Promise<ListmonkConfig | null> {
+  if (orgId) {
+    const company = await Company.findById(orgId).select("emailConfig.listmonk").lean()
+    const tenant = tenantListmonkConfig(company)
+    if (tenant) return tenant
+  }
+  return systemListmonkConfig()
+}
+
+export function isSystemListmonkConfigured() {
+  return Boolean(systemListmonkConfig())
+}
+
+export async function isListmonkEnabled(orgId?: string) {
+  return Boolean(await resolveListmonkConfig(orgId))
 }
 
 function listmonkAuthHeader(config: ListmonkConfig) {
-  return `Basic ${Buffer.from(`${config.username}:${config.token}`).toString("base64")}`
+  if (config.authMode === "basic") {
+    return `Basic ${Buffer.from(`${config.username}:${config.token}`).toString("base64")}`
+  }
+  return `token ${config.username}:${config.token}`
 }
 
-function listmonkUrlCandidates(config: ListmonkConfig) {
-  const publicUrl = String(process.env.LISTMONK_PUBLIC_URL || "").replace(/\/$/, "").trim()
-  return Array.from(new Set([config.url, publicUrl].filter(Boolean)))
+function tenantListName(orgId: string) {
+  const id = String(orgId || "").replace(/[^a-zA-Z0-9]/g, "").slice(0, 32)
+  return `t${id}-clients`
 }
-
-let resolvedListmonkUrl: string | null = null
 
 async function resolveListmonkUrl(config: ListmonkConfig) {
-  if (resolvedListmonkUrl) return resolvedListmonkUrl
+  const cacheKey = `${config.url}|${config.username}`
+  const cached = urlCache.get(cacheKey)
+  if (cached) return cached
+  const publicUrl = String(config.publicUrl || "").replace(/\/$/, "").trim()
+  const bases = Array.from(new Set([config.url, publicUrl].filter(Boolean)))
   let lastError = "Listmonk is unreachable"
-  for (const base of listmonkUrlCandidates(config)) {
+  for (const base of bases) {
     try {
       const response = await fetch(`${base}/api/lists?page=1&per_page=1&minimal=true`, {
         headers: { Authorization: listmonkAuthHeader(config) },
         signal: AbortSignal.timeout(4000),
       })
       if (response.ok) {
-        resolvedListmonkUrl = base
+        urlCache.set(cacheKey, base)
         return base
       }
       lastError = `Listmonk ${base} returned ${response.status}`
@@ -76,48 +145,27 @@ async function resolveListmonkUrl(config: ListmonkConfig) {
   throw new Error(lastError)
 }
 
-export function isListmonkEnabled() {
-  return Boolean(listmonkConfig())
-}
-
-export function toListmonkTemplate(template: string) {
-  return String(template || "")
-    .replace(/\{Contact person name\}/gi, "{{ .Subscriber.Attribs.contactName }}")
-    .replace(/\{Contact person\}/gi, "{{ .Subscriber.Attribs.contactName }}")
-    .replace(/\{contact_person_name\}/gi, "{{ .Subscriber.Attribs.contactName }}")
-    .replace(/\{contact_name\}/gi, "{{ .Subscriber.Attribs.contactName }}")
-    .replace(/\{first_name\}/gi, "{{ .Subscriber.FirstName }}")
-    .replace(/\{First name\}/gi, "{{ .Subscriber.FirstName }}")
-    .replace(/\{client_name\}/gi, "{{ .Subscriber.Attribs.clientName }}")
-    .replace(/\{Client name\}/gi, "{{ .Subscriber.Attribs.clientName }}")
-    .replace(/\{facility\}/gi, "{{ .Subscriber.Attribs.clientName }}")
-    .replace(/\{Facility\}/gi, "{{ .Subscriber.Attribs.clientName }}")
-    .replace(/\{location\}/gi, "{{ .Subscriber.Attribs.location }}")
-    .replace(/\{Location\}/gi, "{{ .Subscriber.Attribs.location }}")
-    .replace(/\{role\}/gi, "{{ .Subscriber.Attribs.role }}")
-    .replace(/\{Role\}/gi, "{{ .Subscriber.Attribs.role }}")
-    .replace(/\{name\}/gi, "{{ .Subscriber.Name }}")
-    .replace(/\{email\}/gi, "{{ .Subscriber.Email }}")
-    .replace(/\{phone\}/gi, "{{ .Subscriber.Attribs.phone }}")
-}
-
 async function listmonkRequest<T = any>(
+  config: ListmonkConfig,
   method: string,
   path: string,
   body?: unknown,
 ): Promise<T> {
-  const config = listmonkConfig()
-  if (!config) throw new Error("Listmonk is not configured")
   const base = await resolveListmonkUrl(config)
-  const headers: Record<string, string> = {
-    Authorization: listmonkAuthHeader(config),
+  const requestPath = path.startsWith("/api") ? path : `/api${path}`
+  const exec = (mode: "token" | "basic") =>
+    fetch(`${base}${requestPath}`, {
+      method,
+      headers: {
+        Authorization: listmonkAuthHeader({ ...config, authMode: mode }),
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    })
+  let response = await exec(config.authMode)
+  if (response.status === 401) {
+    response = await exec(config.authMode === "basic" ? "token" : "basic")
   }
-  if (body !== undefined) headers["Content-Type"] = "application/json"
-  const response = await fetch(`${base}${path}`, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  })
   const text = await response.text()
   let json: any = {}
   try {
@@ -150,33 +198,36 @@ async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise
   return out
 }
 
-export async function getListmonkStatus(): Promise<ListmonkEngineStatus> {
-  const config = listmonkConfig()
-  if (!config) {
-    return { engine: "smtp", connected: false }
-  }
-  const publicUrl = String(process.env.LISTMONK_PUBLIC_URL || "").replace(/\/$/, "").trim()
+export async function getListmonkStatus(orgId?: string): Promise<ListmonkEngineStatus> {
+  const config = await resolveListmonkConfig(orgId)
+  if (!config) return { engine: "smtp", connected: false }
   try {
     const connectedUrl = await resolveListmonkUrl(config)
-    return { engine: "listmonk", connected: true, url: publicUrl || connectedUrl }
+    return {
+      engine: "listmonk",
+      connected: true,
+      source: config.source,
+      url: config.publicUrl || connectedUrl,
+    }
   } catch (error: any) {
     return {
       engine: "listmonk",
       connected: false,
-      url: publicUrl || config.url,
+      source: config.source,
+      url: config.publicUrl || config.url,
       error: error.message || "Listmonk is unreachable",
     }
   }
 }
 
-async function ensurePassthroughTemplate() {
-  const templates = (await listmonkRequest<any[]>("GET", "/api/templates")) || []
+async function ensurePassthroughTemplate(config: ListmonkConfig) {
+  const templates = (await listmonkRequest<any[]>(config, "GET", "/api/templates")) || []
   const existing = templates.find(
     (item) => item?.name === PASSTHROUGH_TEMPLATE && item?.type === "campaign",
   )
   if (existing?.id) return Number(existing.id)
   const created = unwrapCampaign(
-    await listmonkRequest("POST", "/api/templates", {
+    await listmonkRequest(config, "POST", "/api/templates", {
       name: PASSTHROUGH_TEMPLATE,
       type: "campaign",
       body: '{{ template "content" . }}',
@@ -185,8 +236,9 @@ async function ensurePassthroughTemplate() {
   return Number(created?.id)
 }
 
-async function findListByName(name: string) {
+async function findListByName(config: ListmonkConfig, name: string) {
   const data = await listmonkRequest<any>(
+    config,
     "GET",
     `/api/lists?query=${encodeURIComponent(name)}&per_page=all&minimal=true`,
   )
@@ -194,22 +246,64 @@ async function findListByName(name: string) {
   return results.find((item: any) => String(item?.name || "") === name)
 }
 
-export async function ensureListmonkList(name: string, tags: string[] = []) {
-  const existing = await findListByName(name)
-  if (existing?.id) return Number(existing.id)
-  const created = await listmonkRequest<any>("POST", "/api/lists", {
-    name,
-    type: "private",
-    optin: "single",
-    tags,
-    description: "Created by Elevate ERP email marketing",
-  })
-  return Number(created.id)
+export async function ensureTenantClientList(orgId: string) {
+  const config = await resolveListmonkConfig(orgId)
+  if (!config) throw new Error("Listmonk is not configured")
+  const listName = tenantListName(orgId)
+  const mapped = await ListmonkTenantMap.findOne({ org_id: orgId })
+  if (mapped?.listmonk_list_id) {
+    if (mapped.using_tenant_credentials === (config.source === "tenant") && mapped.list_name === listName) {
+      return mapped.listmonk_list_id
+    }
+  }
+  const existing = await findListByName(config, listName)
+  const listId = existing?.id
+    ? Number(existing.id)
+    : Number(
+        (
+          await listmonkRequest<any>(config, "POST", "/api/lists", {
+            name: listName,
+            type: "private",
+            optin: "single",
+            tags: ["elevate", orgId],
+            description: `ERP tenant ${orgId}`,
+          })
+        )?.id,
+      )
+  await ListmonkTenantMap.findOneAndUpdate(
+    { org_id: orgId },
+    {
+      $set: {
+        list_name: listName,
+        listmonk_list_id: listId,
+        using_tenant_credentials: config.source === "tenant",
+      },
+    },
+    { upsert: true },
+  )
+  return listId
 }
 
-async function findSubscriberByEmail(email: string) {
+async function assertListOwned(orgId: string, listId: number) {
+  const mapped = await ListmonkTenantMap.findOne({ org_id: orgId, listmonk_list_id: listId })
+  if (mapped) return
+  const fallback = await ensureTenantClientList(orgId)
+  if (fallback !== listId) throw new Error("List does not belong to this tenant")
+}
+
+export async function assertCampaignOwned(orgId: string, listmonkCampaignId: number) {
+  const campaign = await EmailCampaign.findOne({
+    org_id: orgId,
+    listmonkCampaignId,
+  }).select("_id org_id listmonkCampaignId listmonkListId")
+  if (!campaign) throw new Error("Campaign does not belong to this tenant")
+  return campaign
+}
+
+async function findSubscriberByEmail(config: ListmonkConfig, email: string) {
   const safe = email.replace(/'/g, "''")
   const data = await listmonkRequest<any>(
+    config,
     "GET",
     `/api/subscribers?query=${encodeURIComponent(`subscribers.email = '${safe}'`)}&per_page=1`,
   )
@@ -217,7 +311,13 @@ async function findSubscriberByEmail(email: string) {
   return results[0] || null
 }
 
-async function upsertSubscriber(listId: number, row: ListmonkSubscriberInput) {
+async function upsertSubscriber(
+  config: ListmonkConfig,
+  orgId: string,
+  listId: number,
+  row: ListmonkSubscriberInput,
+) {
+  await assertListOwned(orgId, listId)
   const email = String(row.email || "").trim().toLowerCase()
   const contactName = String(row.contactName || row.name || "").trim()
   const payload = {
@@ -227,6 +327,7 @@ async function upsertSubscriber(listId: number, row: ListmonkSubscriberInput) {
     lists: [listId],
     preconfirm_subscriptions: true,
     attribs: {
+      orgId,
       contactName,
       firstName: contactName.split(/\s+/).filter(Boolean)[0] || contactName,
       clientName: row.name,
@@ -236,62 +337,89 @@ async function upsertSubscriber(listId: number, row: ListmonkSubscriberInput) {
     },
   }
   try {
-    const created = await listmonkRequest<any>("POST", "/api/subscribers", payload)
+    const created = await listmonkRequest<any>(config, "POST", "/api/subscribers", payload)
     return Number(created?.id)
   } catch (error: any) {
-    const existing = await findSubscriberByEmail(email)
+    const existing = await findSubscriberByEmail(config, email)
     if (!existing?.id) throw error
-    await listmonkRequest("PATCH", `/api/subscribers/${existing.id}`, {
+    await listmonkRequest(config, "PUT", `/api/subscribers/${existing.id}`, {
+      email: payload.email,
       name: payload.name,
       status: "enabled",
+      lists: [listId],
       attribs: payload.attribs,
       preconfirm_subscriptions: true,
-    })
-    await listmonkRequest("PUT", "/api/subscribers/lists", {
-      ids: [existing.id],
-      action: "add",
-      target_list_ids: [listId],
-      status: "confirmed",
     })
     return Number(existing.id)
   }
 }
 
-export async function syncListmonkSubscribers(listId: number, rows: ListmonkSubscriberInput[]) {
-  await mapPool(rows, 6, (row) => upsertSubscriber(listId, row))
+export async function syncListmonkSubscribers(
+  orgId: string,
+  listId: number,
+  rows: ListmonkSubscriberInput[],
+) {
+  const config = await resolveListmonkConfig(orgId)
+  if (!config) throw new Error("Listmonk is not configured")
+  await assertListOwned(orgId, listId)
+  await mapPool(rows, 6, (row) => upsertSubscriber(config, orgId, listId, row))
+}
+
+export function toListmonkTemplate(template: string) {
+  return String(template || "")
+    .replace(/\{Contact person name\}/gi, "{{ .Subscriber.Attribs.contactName }}")
+    .replace(/\{Contact person\}/gi, "{{ .Subscriber.Attribs.contactName }}")
+    .replace(/\{contact_person_name\}/gi, "{{ .Subscriber.Attribs.contactName }}")
+    .replace(/\{contact_name\}/gi, "{{ .Subscriber.Attribs.contactName }}")
+    .replace(/\{first_name\}/gi, "{{ .Subscriber.FirstName }}")
+    .replace(/\{First name\}/gi, "{{ .Subscriber.FirstName }}")
+    .replace(/\{client_name\}/gi, "{{ .Subscriber.Attribs.clientName }}")
+    .replace(/\{Client name\}/gi, "{{ .Subscriber.Attribs.clientName }}")
+    .replace(/\{facility\}/gi, "{{ .Subscriber.Attribs.clientName }}")
+    .replace(/\{Facility\}/gi, "{{ .Subscriber.Attribs.clientName }}")
+    .replace(/\{location\}/gi, "{{ .Subscriber.Attribs.location }}")
+    .replace(/\{Location\}/gi, "{{ .Subscriber.Attribs.location }}")
+    .replace(/\{role\}/gi, "{{ .Subscriber.Attribs.role }}")
+    .replace(/\{Role\}/gi, "{{ .Subscriber.Attribs.role }}")
+    .replace(/\{name\}/gi, "{{ .Subscriber.Name }}")
+    .replace(/\{email\}/gi, "{{ .Subscriber.Email }}")
+    .replace(/\{phone\}/gi, "{{ .Subscriber.Attribs.phone }}")
 }
 
 export async function sendListmonkTest(params: {
+  orgId: string
   subject: string
   html: string
   to: string
   fromEmail?: string
 }) {
-  const templateId = await ensurePassthroughTemplate()
-  const listId = await ensureListmonkList(TEST_LIST_NAME, ["elevate", "test"])
+  const config = await resolveListmonkConfig(params.orgId)
+  if (!config) throw new Error("Listmonk is not configured")
+  const templateId = await ensurePassthroughTemplate(config)
+  const listId = await ensureTenantClientList(params.orgId)
   const subject = `[TEST] ${toListmonkTemplate(params.subject)}`
   const body = toListmonkTemplate(params.html)
   const campaign = unwrapCampaign(
-    await listmonkRequest("POST", "/api/campaigns", {
-      name: `Elevate test ${new Date().toISOString()}`,
+    await listmonkRequest(config, "POST", "/api/campaigns", {
+      name: `Elevate test ${params.orgId} ${new Date().toISOString()}`,
       subject,
       lists: [listId],
-      from_email: params.fromEmail || undefined,
+      from_email: params.fromEmail || config.fromEmail || undefined,
       type: "regular",
       content_type: "html",
       body,
       template_id: templateId,
-      tags: ["elevate-test"],
+      tags: ["elevate-test", params.orgId],
       messenger: "email",
     }),
   )
   try {
-    await listmonkRequest("POST", `/api/campaigns/${campaign.id}/test`, {
+    await listmonkRequest(config, "POST", `/api/campaigns/${campaign.id}/test`, {
       subscribers: [params.to],
       name: campaign.name,
       subject,
       lists: [listId],
-      from_email: params.fromEmail || undefined,
+      from_email: params.fromEmail || config.fromEmail || undefined,
       type: "regular",
       content_type: "html",
       body,
@@ -299,7 +427,7 @@ export async function sendListmonkTest(params: {
       messenger: "email",
     })
   } finally {
-    await listmonkRequest("DELETE", `/api/campaigns/${campaign.id}`).catch(() => undefined)
+    await listmonkRequest(config, "DELETE", `/api/campaigns/${campaign.id}`).catch(() => undefined)
   }
 }
 
@@ -309,45 +437,70 @@ export async function launchListmonkCampaign(params: {
   html: string
   fromEmail?: string
   orgId: string
+  sendAt?: string
   recipients: ListmonkSubscriberInput[]
 }) {
-  const templateId = await ensurePassthroughTemplate()
-  const listName = `Elevate: ${params.name}`.slice(0, 90)
-  const listId = await ensureListmonkList(listName, ["elevate", params.orgId])
-  await syncListmonkSubscribers(listId, params.recipients)
+  const config = await resolveListmonkConfig(params.orgId)
+  if (!config) throw new Error("Listmonk is not configured")
+  const templateId = await ensurePassthroughTemplate(config)
+  const listId = await ensureTenantClientList(params.orgId)
+  await syncListmonkSubscribers(params.orgId, listId, params.recipients)
   const campaign = unwrapCampaign(
-    await listmonkRequest("POST", "/api/campaigns", {
-      name: listName,
+    await listmonkRequest(config, "POST", "/api/campaigns", {
+      name: String(params.name).slice(0, 90),
       subject: toListmonkTemplate(params.subject),
       lists: [listId],
-      from_email: params.fromEmail || undefined,
+      from_email: params.fromEmail || config.fromEmail || undefined,
       type: "regular",
       content_type: "html",
       body: toListmonkTemplate(params.html),
       template_id: templateId,
       tags: ["elevate", params.orgId],
       messenger: "email",
+      send_at: params.sendAt || undefined,
     }),
   )
-  const started = unwrapCampaign(
-    await listmonkRequest("PUT", `/api/campaigns/${campaign.id}/status`, { status: "running" }),
-  )
+  const campaignId = Number(campaign?.id)
+  if (!campaignId) throw new Error("Listmonk did not return a campaign id")
+  let started = campaign
+  if (!params.sendAt) {
+    started = unwrapCampaign(
+      await listmonkRequest(config, "PUT", `/api/campaigns/${campaignId}/status`, { status: "running" }),
+    )
+  }
   return {
     listId,
-    campaignId: Number(started?.id || campaign.id),
+    campaignId: Number(started?.id || campaignId),
     uuid: String(started?.uuid || campaign.uuid || ""),
-    status: String(started?.status || "running"),
+    status: String(started?.status || (params.sendAt ? "scheduled" : "running")),
     toSend: Number(started?.to_send || params.recipients.length),
   }
 }
 
 export async function setListmonkCampaignStatus(
-  campaignId: number,
+  orgId: string,
+  listmonkCampaignId: number,
   status: "running" | "paused" | "cancelled",
 ) {
+  await assertCampaignOwned(orgId, listmonkCampaignId)
+  const config = await resolveListmonkConfig(orgId)
+  if (!config) throw new Error("Listmonk is not configured")
   return unwrapCampaign(
-    await listmonkRequest("PUT", `/api/campaigns/${campaignId}/status`, { status }),
+    await listmonkRequest(config, "PUT", `/api/campaigns/${listmonkCampaignId}/status`, { status }),
   )
+}
+
+export async function sendListmonkTx(orgId: string, payload: {
+  subscriber_email: string
+  template_id?: number
+  from_email?: string
+  data?: Record<string, unknown>
+  body?: string
+  content_type?: string
+}) {
+  const config = await resolveListmonkConfig(orgId)
+  if (!config) throw new Error("Listmonk is not configured")
+  return listmonkRequest(config, "POST", "/api/tx", payload)
 }
 
 function mapListmonkStatus(status: string) {
@@ -363,8 +516,12 @@ function mapListmonkStatus(status: string) {
 export async function syncListmonkCampaignById(campaignMongoId: string) {
   const doc = await EmailCampaign.findById(campaignMongoId)
   if (!doc?.listmonkCampaignId) return doc
+  const config = await resolveListmonkConfig(doc.org_id)
+  if (!config) return doc
+  await assertCampaignOwned(doc.org_id, doc.listmonkCampaignId)
   try {
     const data = await listmonkRequest<any>(
+      config,
       "GET",
       `/api/campaigns/${doc.listmonkCampaignId}?no_body=true`,
     )
@@ -392,24 +549,43 @@ export async function syncListmonkCampaignById(campaignMongoId: string) {
 }
 
 export async function syncListmonkCampaigns(orgId: string) {
-  if (!isListmonkEnabled()) return
+  if (!(await isListmonkEnabled(orgId))) return
   const rows = await EmailCampaign.find({
     org_id: orgId,
     engine: "listmonk",
     listmonkCampaignId: { $gt: 0 },
-    status: { $in: ["queued", "sending", "paused"] },
+    status: { $in: ["queued", "scheduled", "sending", "paused"] },
   })
     .select("_id")
-    .limit(20)
+    .limit(40)
     .lean()
   for (const row of rows) {
     await syncListmonkCampaignById(String(row._id))
   }
 }
 
-export function listmonkFromEmail(branding: { name?: string; email?: string }) {
-  const email = String(branding.email || process.env.LISTMONK_FROM_EMAIL || "").trim()
+export async function listmonkFromEmail(orgId: string, branding: { name?: string; email?: string }) {
+  const config = await resolveListmonkConfig(orgId)
+  const email = String(branding.email || config?.fromEmail || "").trim()
   if (!email) return undefined
   const name = String(branding.name || "Elevate").replace(/[<>]/g, "")
   return `${name} <${email}>`
+}
+
+export async function listmonkGetBounces(orgId: string) {
+  const config = await resolveListmonkConfig(orgId)
+  if (!config) return []
+  const data = await listmonkRequest<any>(config, "GET", "/api/bounces?per_page=100")
+  return Array.isArray(data?.results) ? data.results : Array.isArray(data) ? data : []
+}
+
+export async function listmonkGetBlocklisted(orgId: string) {
+  const config = await resolveListmonkConfig(orgId)
+  if (!config) return []
+  const data = await listmonkRequest<any>(
+    config,
+    "GET",
+    `/api/subscribers?query=${encodeURIComponent("subscribers.status = 'blocklisted'")}&per_page=100`,
+  )
+  return Array.isArray(data?.results) ? data.results : []
 }

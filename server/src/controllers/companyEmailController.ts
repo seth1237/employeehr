@@ -8,6 +8,52 @@ import {
 } from "../services/emailTransportResolver"
 import { encryptSecret, decryptSecret } from "../utils/encryption"
 
+function mergeListmonk(
+  existing:
+    | {
+        enabled?: boolean
+        url?: string
+        apiUser?: string
+        apiToken?: string
+        fromEmail?: string
+      }
+    | undefined,
+  incoming: any,
+) {
+  if (incoming === undefined) return existing
+  const token = incoming.apiToken
+    ? encryptSecret(String(incoming.apiToken))
+    : existing?.apiToken || ""
+  const url = String(incoming.url ?? existing?.url ?? "").replace(/\/$/, "").trim()
+  const apiUser = String(incoming.apiUser ?? existing?.apiUser ?? "").trim()
+  const hasCreds = Boolean(url && apiUser && token)
+  return {
+    enabled: incoming.enabled !== undefined ? Boolean(incoming.enabled) : hasCreds,
+    url,
+    apiUser,
+    apiToken: token,
+    fromEmail: String(incoming.fromEmail ?? existing?.fromEmail ?? "").trim(),
+  }
+}
+
+function publicListmonk(listmonk?: {
+  enabled?: boolean
+  url?: string
+  apiUser?: string
+  apiToken?: string
+  fromEmail?: string
+}) {
+  const hasCreds = Boolean(listmonk?.enabled && listmonk.url && listmonk.apiUser && listmonk.apiToken)
+  return {
+    enabled: hasCreds,
+    url: listmonk?.url || "",
+    apiUser: listmonk?.apiUser || "",
+    fromEmail: listmonk?.fromEmail || "",
+    hasToken: Boolean(listmonk?.apiToken),
+    usingSystem: !hasCreds,
+  }
+}
+
 function publicEmailConfig(company: {
   name?: string
   email?: string
@@ -24,6 +70,13 @@ function publicEmailConfig(company: {
       password?: string
     }
     senders?: Array<{ key?: string; fromName?: string; fromEmail?: string }>
+    listmonk?: {
+      enabled?: boolean
+      url?: string
+      apiUser?: string
+      apiToken?: string
+      fromEmail?: string
+    }
   } | null
 }) {
   const config = company.emailConfig
@@ -47,6 +100,7 @@ function publicEmailConfig(company: {
           username: config.smtp.username || "",
         }
       : undefined,
+    listmonk: publicListmonk(config.listmonk),
   }
 }
 
@@ -82,7 +136,7 @@ export class CompanyEmailController {
         return res.status(400).json({ success: false, message: "Organization ID required" })
       }
 
-      const { enabled, fromName, fromEmail, smtp, senders } = req.body
+      const { enabled, fromName, fromEmail, smtp, senders, listmonk } = req.body
       const smtpPayload = {
         host: smtp?.host || req.body.smtpHost,
         port: smtp?.port || req.body.smtpPort,
@@ -145,6 +199,7 @@ export class CompanyEmailController {
             }
           : undefined,
         senders: nextSenders,
+        listmonk: mergeListmonk(company.emailConfig?.listmonk, listmonk),
       }
       company.markModified("emailConfig")
 
@@ -247,6 +302,7 @@ export class CompanyEmailController {
             password: encryptSecret(password),
           },
           senders: normalizeEmailSenders(company.emailConfig?.senders),
+          listmonk: company.emailConfig?.listmonk,
         }
         company.markModified("emailConfig")
         await company.save()

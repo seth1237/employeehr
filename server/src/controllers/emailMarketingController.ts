@@ -346,12 +346,13 @@ export class EmailMarketingController {
         role: "Lab Manager",
       })
 
-      if (isListmonkEnabled()) {
+      if (await isListmonkEnabled(org_id)) {
         await sendListmonkTest({
+          orgId: org_id,
           to,
           subject: personalizedSubject,
           html,
-          fromEmail: listmonkFromEmail(branding),
+          fromEmail: await listmonkFromEmail(org_id, branding),
         })
         return res.status(200).json({
           success: true,
@@ -511,7 +512,7 @@ export class EmailMarketingController {
         ? req.body.selectedRecipientKeys.map((key: any) => String(key))
         : []
       const audience = await resolveLaunchAudience(org_id, req.body?.filters || {}, selectedRecipientKeys)
-      const engine = await getListmonkStatus()
+      const engine = await getListmonkStatus(org_id)
       const warnings = campaignWarnings({
         name,
         subject,
@@ -625,7 +626,7 @@ export class EmailMarketingController {
         })),
       ]
 
-      const useListmonk = isListmonkEnabled()
+      const useListmonk = await isListmonkEnabled(org_id)
       const campaign = await EmailCampaign.create({
         org_id,
         name,
@@ -676,7 +677,7 @@ export class EmailMarketingController {
                 `${assetBaseUrl}/api/stock/public/email/click/${campaign._id}/{{ .Subscriber.Attribs.elevateKey }}?u=${encodeURIComponent(url)}`,
               unsubscribeUrl: "{{ UnsubscribeURL }}",
             }),
-            fromEmail: listmonkFromEmail(branding),
+            fromEmail: await listmonkFromEmail(org_id, branding),
             orgId: org_id,
             recipients: audience.eligible.map((row: any) => ({
               email: row.email,
@@ -743,7 +744,7 @@ export class EmailMarketingController {
         return res.status(400).json({ success: false, message: "Only queued or sending campaigns can be paused" })
       }
       if (campaign.engine === "listmonk" && campaign.listmonkCampaignId) {
-        await setListmonkCampaignStatus(campaign.listmonkCampaignId, "paused")
+        await setListmonkCampaignStatus(org_id, campaign.listmonkCampaignId, "paused")
         campaign.listmonkStatus = "paused"
       }
       campaign.status = "paused"
@@ -768,7 +769,7 @@ export class EmailMarketingController {
         return res.status(400).json({ success: false, message: "Only paused campaigns can be resumed" })
       }
       if (campaign.engine === "listmonk" && campaign.listmonkCampaignId) {
-        await setListmonkCampaignStatus(campaign.listmonkCampaignId, "running")
+        await setListmonkCampaignStatus(org_id, campaign.listmonkCampaignId, "running")
         campaign.listmonkStatus = "running"
         campaign.status = "sending"
         campaign.pausedAt = undefined
@@ -795,8 +796,10 @@ export class EmailMarketingController {
       if (!isAdminRole(req.user?.role)) {
         return res.status(403).json({ success: false, message: "Only admin/HR can view campaigns" })
       }
-      if (isListmonkEnabled()) {
-        await syncListmonkCampaignById(String(req.params.id))
+      const existing = await EmailCampaign.findOne({ _id: req.params.id, org_id }).select("_id engine")
+      if (!existing) return res.status(404).json({ success: false, message: "Campaign not found" })
+      if (existing.engine === "listmonk" && (await isListmonkEnabled(org_id))) {
+        await syncListmonkCampaignById(String(existing._id))
       }
       const campaign = await EmailCampaign.findOne({ _id: req.params.id, org_id }).lean()
       if (!campaign) return res.status(404).json({ success: false, message: "Campaign not found" })

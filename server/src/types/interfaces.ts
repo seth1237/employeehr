@@ -163,6 +163,13 @@ export interface ICompany {
       fromName?: string;
       fromEmail?: string;
     }>;
+    listmonk?: {
+      enabled?: boolean;
+      url?: string;
+      apiUser?: string;
+      apiToken?: string;
+      fromEmail?: string;
+    };
   };
   dispatchSmsSettings?: {
     officePhone?: string;

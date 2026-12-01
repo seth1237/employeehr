@@ -128,6 +128,14 @@ export async function sendScheduledDutyReminders() {
 }
 
 export function startMaintenanceScheduler() {
+  cron.schedule("*/5 * * * *", async () => {
+    try {
+      const { syncListmonkResults } = await import("../lib/listmonk-sync");
+      await syncListmonkResults();
+    } catch (error) {
+      console.error("[Listmonk] result sync failed", error);
+    }
+  });
   cron.schedule("15 6 * * *", async () => {
     try {
       const created = await generateDueMaintenanceWorkOrders();

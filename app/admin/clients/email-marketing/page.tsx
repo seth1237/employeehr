@@ -527,9 +527,9 @@ function EmailMarketingInner() {
       setSending(true)
       setError("")
       setStatus("")
-      const eligible = reviewMeta?.eligible ?? selectedCount
+      const eligible = Number(reviewMeta?.eligible ?? selectedCount)
       if (!testConfirmed) throw new Error("Send a test email before launching")
-      if (Number(confirmTyped) !== eligible) {
+      if (confirmTyped.trim() !== String(eligible)) {
         throw new Error(`Type ${eligible} to confirm the recipient count`)
       }
 
@@ -994,7 +994,15 @@ function EmailMarketingInner() {
         </div>
       </div>
       <Dialog open={reviewOpen} onOpenChange={setReviewOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent
+          className="max-w-lg"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            window.setTimeout(() => {
+              document.getElementById("campaign-confirm-count")?.focus()
+            }, 0)
+          }}
+        >
           <DialogHeader>
             <DialogTitle>Review campaign</DialogTitle>
             <DialogDescription>
@@ -1048,14 +1056,19 @@ function EmailMarketingInner() {
               </div>
             ) : null}
             <div className="space-y-1">
-              <p className="text-sm font-medium">
+              <label htmlFor="campaign-confirm-count" className="text-sm font-medium">
                 Type {reviewMeta?.eligible ?? selectedCount} to confirm
-              </p>
+              </label>
               <Input
+                id="campaign-confirm-count"
+                type="text"
                 inputMode="numeric"
+                autoComplete="off"
+                autoFocus
                 value={confirmTyped}
                 onChange={(event) => setConfirmTyped(event.target.value.replace(/[^\d]/g, ""))}
-                placeholder={String(reviewMeta?.eligible ?? selectedCount)}
+                onKeyDown={(event) => event.stopPropagation()}
+                placeholder="Type the number here"
               />
             </div>
           </div>
@@ -1069,7 +1082,7 @@ function EmailMarketingInner() {
               disabled={
                 sending ||
                 !testConfirmed ||
-                Number(confirmTyped) !== (reviewMeta?.eligible ?? selectedCount)
+                confirmTyped.trim() !== String(Number(reviewMeta?.eligible ?? selectedCount))
               }
               style={{ backgroundColor: primaryColor }}
             >

@@ -25,6 +25,16 @@ type SmtpForm = {
   password: string
 }
 
+type ListmonkForm = {
+  enabled: boolean
+  url: string
+  apiUser: string
+  apiToken: string
+  fromEmail: string
+  hasToken: boolean
+  usingSystem: boolean
+}
+
 type EmailConfigForm = {
   enabled: boolean
   verified: boolean
@@ -33,6 +43,7 @@ type EmailConfigForm = {
   fromEmail: string
   smtp: SmtpForm
   senders: Record<EmailSenderKey, { fromName: string; fromEmail: string }>
+  listmonk: ListmonkForm
 }
 
 const emptySenders = (): EmailConfigForm["senders"] =>
@@ -58,6 +69,15 @@ const emptyConfig = (): EmailConfigForm => ({
     password: "",
   },
   senders: emptySenders(),
+  listmonk: {
+    enabled: false,
+    url: "",
+    apiUser: "",
+    apiToken: "",
+    fromEmail: "",
+    hasToken: false,
+    usingSystem: true,
+  },
 })
 
 function applyConfig(data: any): EmailConfigForm {
@@ -82,6 +102,15 @@ function applyConfig(data: any): EmailConfigForm {
       fromName: sender.fromName || "",
       fromEmail: sender.fromEmail || "",
     }
+  }
+  next.listmonk = {
+    enabled: Boolean(data.listmonk?.enabled),
+    url: data.listmonk?.url || "",
+    apiUser: data.listmonk?.apiUser || "",
+    apiToken: "",
+    fromEmail: data.listmonk?.fromEmail || "",
+    hasToken: Boolean(data.listmonk?.hasToken),
+    usingSystem: data.listmonk?.usingSystem !== false && !data.listmonk?.enabled,
   }
   return next
 }
@@ -147,6 +176,13 @@ export function CompanyEmailSettings({
           secure: config.smtp.secure,
           username: config.smtp.username,
           ...(config.smtp.password ? { password: config.smtp.password } : {}),
+        },
+        listmonk: {
+          enabled: config.listmonk.enabled,
+          url: config.listmonk.url,
+          apiUser: config.listmonk.apiUser,
+          fromEmail: config.listmonk.fromEmail,
+          ...(config.listmonk.apiToken ? { apiToken: config.listmonk.apiToken } : {}),
         },
       })
 
@@ -532,6 +568,75 @@ export function CompanyEmailSettings({
               />
             </div>
           ))}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Email marketing (Listmonk)</CardTitle>
+          <CardDescription>
+            Campaigns use Elevate’s Listmonk by default. Fill these fields only if this company should send through its own Listmonk.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex items-center justify-between gap-4 rounded-xl border px-4 py-3">
+            <div>
+              <Label>Use company Listmonk</Label>
+              <p className="text-sm text-muted-foreground">
+                {config.listmonk.usingSystem && !config.listmonk.enabled
+                  ? "Currently using the default Elevate Listmonk."
+                  : "Campaigns, lists, and reports will use this tenant’s Listmonk API."}
+              </p>
+            </div>
+            <Switch
+              checked={config.listmonk.enabled}
+              onCheckedChange={(checked) =>
+                setConfig({ ...config, listmonk: { ...config.listmonk, enabled: checked } })
+              }
+            />
+          </div>
+          {config.listmonk.enabled ? (
+            <div className="grid md:grid-cols-2 gap-4">
+              <div className="space-y-2 md:col-span-2">
+                <Label htmlFor="lm-url">Listmonk URL</Label>
+                <Input
+                  id="lm-url"
+                  value={config.listmonk.url}
+                  onChange={(e) => setConfig({ ...config, listmonk: { ...config.listmonk, url: e.target.value } })}
+                  placeholder="https://listmonk.yourcompany.com"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="lm-user">API user</Label>
+                <Input
+                  id="lm-user"
+                  value={config.listmonk.apiUser}
+                  onChange={(e) => setConfig({ ...config, listmonk: { ...config.listmonk, apiUser: e.target.value } })}
+                  placeholder="api_user"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="lm-token">API token</Label>
+                <Input
+                  id="lm-token"
+                  type="password"
+                  value={config.listmonk.apiToken}
+                  onChange={(e) => setConfig({ ...config, listmonk: { ...config.listmonk, apiToken: e.target.value } })}
+                  placeholder={config.listmonk.hasToken ? "Leave blank to keep saved token" : "API token"}
+                />
+              </div>
+              <div className="space-y-2 md:col-span-2">
+                <Label htmlFor="lm-from">From email</Label>
+                <Input
+                  id="lm-from"
+                  type="email"
+                  value={config.listmonk.fromEmail}
+                  onChange={(e) => setConfig({ ...config, listmonk: { ...config.listmonk, fromEmail: e.target.value } })}
+                  placeholder="campaigns@yourcompany.com"
+                />
+              </div>
+            </div>
+          ) : null}
         </CardContent>
       </Card>
 

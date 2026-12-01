@@ -4877,7 +4877,7 @@ export class StockController {
       }
 
       const { isListmonkEnabled, syncListmonkCampaigns } = await import("../lib/listmonk");
-      if (isListmonkEnabled()) {
+      if (await isListmonkEnabled(org_id)) {
         await syncListmonkCampaigns(org_id);
       }
 

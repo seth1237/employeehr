@@ -287,8 +287,29 @@ export async function ensureTenantClientList(orgId: string) {
 async function assertListOwned(orgId: string, listId: number) {
   const mapped = await ListmonkTenantMap.findOne({ org_id: orgId, listmonk_list_id: listId })
   if (mapped) return
+  const config = await resolveListmonkConfig(orgId)
+  if (!config) throw new Error("Listmonk is not configured")
+  try {
+    const list = await listmonkRequest<any>(config, "GET", `/api/lists/${listId}`)
+    const tags = Array.isArray(list?.tags) ? list.tags.map((tag: any) => String(tag)) : []
+    if (tags.includes(orgId)) return
+  } catch {
+    // fall through
+  }
   const fallback = await ensureTenantClientList(orgId)
   if (fallback !== listId) throw new Error("List does not belong to this tenant")
+}
+
+async function createCampaignList(config: ListmonkConfig, orgId: string, campaignName: string) {
+  const stamp = Date.now().toString(36)
+  const created = await listmonkRequest<any>(config, "POST", "/api/lists", {
+    name: `Elevate ${String(campaignName || "campaign").slice(0, 48)} ${stamp}`.slice(0, 90),
+    type: "private",
+    optin: "single",
+    tags: ["elevate", orgId, "campaign"],
+    description: `Campaign audience for ERP tenant ${orgId}`,
+  })
+  return Number(created?.id)
 }
 
 export async function assertCampaignOwned(orgId: string, listmonkCampaignId: number) {
@@ -342,13 +363,17 @@ async function upsertSubscriber(
   } catch (error: any) {
     const existing = await findSubscriberByEmail(config, email)
     if (!existing?.id) throw error
-    await listmonkRequest(config, "PUT", `/api/subscribers/${existing.id}`, {
-      email: payload.email,
+    await listmonkRequest(config, "PATCH", `/api/subscribers/${existing.id}`, {
       name: payload.name,
       status: "enabled",
-      lists: [listId],
       attribs: payload.attribs,
       preconfirm_subscriptions: true,
+    })
+    await listmonkRequest(config, "PUT", "/api/subscribers/lists", {
+      ids: [existing.id],
+      action: "add",
+      target_list_ids: [listId],
+      status: "confirmed",
     })
     return Number(existing.id)
   }
@@ -404,7 +429,7 @@ export async function sendListmonkTest(params: {
       name: `Elevate test ${params.orgId} ${new Date().toISOString()}`,
       subject,
       lists: [listId],
-      from_email: params.fromEmail || config.fromEmail || undefined,
+      from_email: params.fromEmail || (await listmonkFromEmail(params.orgId, {})) || undefined,
       type: "regular",
       content_type: "html",
       body,
@@ -419,7 +444,7 @@ export async function sendListmonkTest(params: {
       name: campaign.name,
       subject,
       lists: [listId],
-      from_email: params.fromEmail || config.fromEmail || undefined,
+      from_email: params.fromEmail || (await listmonkFromEmail(params.orgId, {})) || undefined,
       type: "regular",
       content_type: "html",
       body,
@@ -443,14 +468,21 @@ export async function launchListmonkCampaign(params: {
   const config = await resolveListmonkConfig(params.orgId)
   if (!config) throw new Error("Listmonk is not configured")
   const templateId = await ensurePassthroughTemplate(config)
-  const listId = await ensureTenantClientList(params.orgId)
+  const fromEmail = params.fromEmail || (await listmonkFromEmail(params.orgId, {}))
+  const listId = await createCampaignList(config, params.orgId, params.name)
   await syncListmonkSubscribers(params.orgId, listId, params.recipients)
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const list = await listmonkRequest<any>(config, "GET", `/api/lists/${listId}`)
+    const confirmed = Number(list?.subscriber_statuses?.confirmed || list?.subscriber_count || 0)
+    if (confirmed >= params.recipients.length) break
+    await new Promise((resolve) => setTimeout(resolve, 300))
+  }
   const campaign = unwrapCampaign(
     await listmonkRequest(config, "POST", "/api/campaigns", {
       name: String(params.name).slice(0, 90),
       subject: toListmonkTemplate(params.subject),
       lists: [listId],
-      from_email: params.fromEmail || config.fromEmail || undefined,
+      from_email: fromEmail,
       type: "regular",
       content_type: "html",
       body: toListmonkTemplate(params.html),
@@ -532,12 +564,19 @@ export async function syncListmonkCampaignById(campaignMongoId: string) {
     doc.clickedCount = Number(data.clicks || doc.clickedCount || 0)
     doc.bouncedCount = Number(data.bounces || doc.bouncedCount || 0)
     doc.queuedCount = Math.max(0, Number(data.to_send || 0) - Number(data.sent || 0))
-    doc.status = nextStatus as any
+    if (nextStatus === "completed" && Number(data.sent || 0) === 0 && Number(data.to_send || 0) > 0) {
+      doc.status = "completed_with_errors"
+      doc.failedCount = Number(data.to_send || doc.recipients.length)
+    } else {
+      doc.status = nextStatus as any
+    }
     if (nextStatus === "completed" || nextStatus === "failed") {
+      const delivered = Number(data.sent || 0) > 0 && nextStatus !== "failed"
       for (const recipient of doc.recipients) {
         if (recipient.status === "queued") {
-          recipient.status = nextStatus === "failed" ? "failed" : "sent"
-          if (nextStatus !== "failed") recipient.sentAt = recipient.sentAt || new Date()
+          recipient.status = delivered ? "sent" : "failed"
+          if (delivered) recipient.sentAt = recipient.sentAt || new Date()
+          else recipient.errorMessage = recipient.errorMessage || "Listmonk finished without sending"
         }
       }
     }
@@ -564,11 +603,23 @@ export async function syncListmonkCampaigns(orgId: string) {
   }
 }
 
-export async function listmonkFromEmail(orgId: string, branding: { name?: string; email?: string }) {
+export async function listmonkFromEmail(orgId: string, branding: { name?: string; email?: string } = {}) {
   const config = await resolveListmonkConfig(orgId)
-  const email = String(branding.email || config?.fromEmail || "").trim()
+  if (config) {
+    try {
+      const settings = await listmonkRequest<any>(config, "GET", "/api/settings")
+      const configured = String(settings?.["app.from_email"] || "").trim()
+      if (configured) return configured
+    } catch {
+      // use local fallbacks
+    }
+  }
+  const email = String(
+    config?.fromEmail || process.env.LISTMONK_FROM_EMAIL || process.env.SMTP_FROM || "",
+  ).trim()
   if (!email) return undefined
   const name = String(branding.name || "Elevate").replace(/[<>]/g, "")
+  if (/</.test(email)) return email
   return `${name} <${email}>`
 }
 

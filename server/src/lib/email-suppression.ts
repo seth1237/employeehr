@@ -10,6 +10,15 @@ export function hasValidMarketingEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizeMarketingEmail(email))
 }
 
+export function parseManualEmails(raw: string | string[] | undefined) {
+  const chunks = Array.isArray(raw) ? raw : [String(raw || "")]
+  const found = chunks
+    .flatMap((value) => String(value || "").split(/[\s,;]+/g))
+    .map((value) => normalizeMarketingEmail(value))
+    .filter((value) => hasValidMarketingEmail(value))
+  return Array.from(new Set(found))
+}
+
 export async function suppressedEmailSet(orgId: string) {
   const rows = await EmailSuppression.find({ org_id: orgId, active: true }).select("email").lean()
   return new Set(rows.map((row) => normalizeMarketingEmail(row.email)))

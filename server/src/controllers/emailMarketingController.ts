@@ -21,6 +21,7 @@ import {
 import {
   hasValidMarketingEmail,
   normalizeMarketingEmail,
+  parseManualEmails,
   recordEmailEvent,
   suppressMarketingEmail,
   suppressedEmailSet,
@@ -142,14 +143,30 @@ async function resolveLaunchAudience(
   orgId: string,
   filters: Record<string, any>,
   selectedRecipientKeys: string[],
+  extraEmails: string[] = [],
 ) {
   const { buildBulkSmsAudience } = await import("./stockController")
   const audience = await buildBulkSmsAudience(orgId, filters || {}, "email")
   const blocked = await suppressedEmailSet(orgId)
   const selected = new Set(selectedRecipientKeys.map((key) => String(key)))
+  const extras = parseManualEmails(extraEmails)
   let matching = audience.clients
   if (selected.size > 0) {
     matching = matching.filter((row: any) => selected.has(String(row.key)))
+  } else {
+    matching = []
+  }
+  for (const email of extras) {
+    matching.push({
+      key: `manual:${email}`,
+      name: email.split("@")[0] || email,
+      email,
+      location: "",
+      contactPerson: email.split("@")[0] || email,
+      contactName: email.split("@")[0] || email,
+      contactRole: "Manual",
+      sources: ["manual"],
+    })
   }
   const seen = new Map<string, { key: string; name: string }>()
   const eligible: any[] = []
@@ -511,7 +528,13 @@ export class EmailMarketingController {
       const selectedRecipientKeys = Array.isArray(req.body?.selectedRecipientKeys)
         ? req.body.selectedRecipientKeys.map((key: any) => String(key))
         : []
-      const audience = await resolveLaunchAudience(org_id, req.body?.filters || {}, selectedRecipientKeys)
+      const extraEmails = parseManualEmails(req.body?.manualEmails)
+      const audience = await resolveLaunchAudience(
+        org_id,
+        req.body?.filters || {},
+        selectedRecipientKeys,
+        extraEmails,
+      )
       const engine = await getListmonkStatus(org_id)
       const warnings = campaignWarnings({
         name,
@@ -563,10 +586,11 @@ export class EmailMarketingController {
       const selectedRecipientKeys = Array.isArray(req.body?.selectedRecipientKeys)
         ? req.body.selectedRecipientKeys.map((key: any) => String(key))
         : []
+      const extraEmails = parseManualEmails(req.body?.manualEmails)
       const testConfirmed = Boolean(req.body?.testConfirmed)
       const confirmCount = Number(req.body?.confirmCount)
 
-      const audience = await resolveLaunchAudience(org_id, filters, selectedRecipientKeys)
+      const audience = await resolveLaunchAudience(org_id, filters, selectedRecipientKeys, extraEmails)
       const warnings = campaignWarnings({
         name,
         subject,

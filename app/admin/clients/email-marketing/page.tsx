@@ -8,6 +8,7 @@ import { getToken } from "@/lib/auth"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
 import { Badge } from "@/components/ui/badge"
 import { History, Search, Users, ChevronDown, X } from "lucide-react"
 import {
@@ -206,6 +207,7 @@ function EmailMarketingInner() {
   const [quotationNumbers, setQuotationNumbers] = useState<string[]>([])
   const [campaigns, setCampaigns] = useState<BulkEmailCampaign[]>([])
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set())
+  const [manualEmails, setManualEmails] = useState("")
   const [status, setStatus] = useState("")
   const [error, setError] = useState("")
 
@@ -326,7 +328,17 @@ function EmailMarketingInner() {
     )
   }, [products, filters.quotationCategoryId])
 
-  const selectedCount = selectedKeys.size
+  const parsedManualEmails = useMemo(() => {
+    return Array.from(
+      new Set(
+        manualEmails
+          .split(/[\s,;]+/)
+          .map((value) => value.trim().toLowerCase())
+          .filter((value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)),
+      ),
+    )
+  }, [manualEmails])
+  const selectedCount = selectedKeys.size + parsedManualEmails.length
   const visibleCount = clients.length
   const allVisibleSelected = visibleCount > 0 && clients.every((client) => selectedKeys.has(client.key))
   const previewClient = selectedClients[0] || clients[0] || null
@@ -496,7 +508,7 @@ function EmailMarketingInner() {
       if (!campaign.name.trim()) throw new Error("Campaign name is required")
       if (!campaign.subject.trim()) throw new Error("Subject is required")
       if (campaign.blocks.length === 0) throw new Error("Add at least one content block")
-      if (selectedCount === 0) throw new Error("Select at least one client")
+      if (selectedCount === 0) throw new Error("Select CRM contacts or paste at least one email")
 
       const response = await fetch(`${API_URL}/api/stock/bulk-email/campaigns/validate`, {
         method: "POST",
@@ -507,6 +519,7 @@ function EmailMarketingInner() {
           blocks: campaign.blocks,
           filters,
           selectedRecipientKeys: Array.from(selectedKeys),
+          manualEmails: parsedManualEmails,
           testConfirmed,
         }),
       })
@@ -542,6 +555,7 @@ function EmailMarketingInner() {
           blocks: campaign.blocks,
           filters,
           selectedRecipientKeys: Array.from(selectedKeys),
+          manualEmails: parsedManualEmails,
           testConfirmed: true,
           confirmCount: eligible,
         }),
@@ -558,6 +572,7 @@ function EmailMarketingInner() {
         blocks: createDefaultBlocks(branding),
       })
       setSelectedKeys(new Set())
+      setManualEmails("")
       await loadCampaigns()
     } catch (sendError: any) {
       setError(sendError.message || "Failed to queue campaign")
@@ -855,6 +870,21 @@ function EmailMarketingInner() {
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">Add emails manually</p>
+              <Textarea
+                rows={3}
+                value={manualEmails}
+                onChange={(event) => setManualEmails(event.target.value)}
+                placeholder="a@gmail.com, b@gmail.com"
+              />
+              <p className="text-xs text-muted-foreground">
+                Separate with commas, spaces, or new lines.
+                {parsedManualEmails.length > 0
+                  ? ` ${parsedManualEmails.length} extra recipient${parsedManualEmails.length === 1 ? "" : "s"} added.`
+                  : ""}
+              </p>
+            </div>
             {loading && clients.length === 0 ? (
               <TableSkeleton rows={8} />
             ) : clients.length === 0 ? (

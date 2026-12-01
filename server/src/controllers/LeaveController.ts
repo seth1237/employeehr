@@ -6,6 +6,8 @@ import { User } from "../models/User"
 import { Notification } from "../models/Notification"
 import emailService from "../services/email.service"
 import { countLeaveDays } from "../lib/leaveDays"
+import { isTechnicalServiceRole } from "../lib/engineer-roles"
+import { notifyTechnicalService } from "../lib/engineer-notify"
 
 const ANNUAL_CARRY_CAP = 5
 
@@ -90,6 +92,20 @@ export class LeaveController {
                 reason,
                 status: "pending",
             })
+
+            const applicant = await User.findById(user_id).select("firstName lastName role").lean()
+            if (applicant && isTechnicalServiceRole(applicant.role)) {
+                void notifyTechnicalService({
+                    org_id,
+                    type: "leaveApproval",
+                    actorId: user_id,
+                    userIds: [],
+                    title: "Leave request",
+                    message: `${applicant.firstName || "An engineer"} requested ${type} leave from ${start.toLocaleDateString()} to ${end.toLocaleDateString()}${reason ? ` · ${reason}` : ""}`,
+                    related_entity_type: "leave",
+                    related_entity_id: String(leaveRequest._id),
+                }).catch(() => undefined)
+            }
 
             res.status(201).json({ success: true, data: leaveRequest })
             return
@@ -184,29 +200,42 @@ export class LeaveController {
                 await balance.save()
             }
 
-            const employee = await User.findById(request.user_id).select("firstName lastName email")
+            const employee = await User.findById(request.user_id).select("firstName lastName email role")
             const title = status === "approved" ? "Leave approved" : "Leave rejected"
             const message = `Your ${request.type} leave from ${new Date(request.startDate).toLocaleDateString()} to ${new Date(request.endDate).toLocaleDateString()} was ${status}.${comment ? ` ${comment}` : ""}`
-            await Notification.create({
-                org_id: request.org_id,
-                user_id: String(request.user_id),
-                title,
-                message,
-                type: status === "approved" ? "achievement" : "alert",
-                related_entity_type: "leave",
-                related_entity_id: String(request._id),
-            })
-            if (employee?.email) {
-                try {
-                    await emailService.sendEmail({
-                        to: employee.email,
-                        subject: title,
-                        companyId: String(request.org_id),
-                        mailKey: "hr",
-                        html: `<p>Hello ${employee.firstName},</p><p>${message}</p>`,
-                    })
-                } catch {
-                    // In-app notification is enough if email fails.
+            if (employee && isTechnicalServiceRole(employee.role)) {
+                void notifyTechnicalService({
+                    org_id: String(request.org_id),
+                    type: "leaveApproval",
+                    actorId: manager_id,
+                    userIds: [String(request.user_id)],
+                    title,
+                    message,
+                    related_entity_type: "leave",
+                    related_entity_id: String(request._id),
+                }).catch(() => undefined)
+            } else {
+                await Notification.create({
+                    org_id: request.org_id,
+                    user_id: String(request.user_id),
+                    title,
+                    message,
+                    type: status === "approved" ? "achievement" : "alert",
+                    related_entity_type: "leave",
+                    related_entity_id: String(request._id),
+                })
+                if (employee?.email) {
+                    try {
+                        await emailService.sendEmail({
+                            to: employee.email,
+                            subject: title,
+                            companyId: String(request.org_id),
+                            mailKey: "hr",
+                            html: `<p>Hello ${employee.firstName},</p><p>${message}</p>`,
+                        })
+                    } catch {
+                        // In-app notification is enough if email fails.
+                    }
                 }
             }
 

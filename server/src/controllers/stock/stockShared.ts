@@ -11,6 +11,85 @@ export function isOwnDocumentsRole(role?: string) {
   return role === "employee" || role === "sales_rep"
 }
 
+export function parseListPagination(
+  query: { page?: unknown; limit?: unknown },
+  options?: { defaultLimit?: number; maxLimit?: number },
+) {
+  const defaultLimit = options?.defaultLimit ?? 20
+  const maxLimit = options?.maxLimit ?? 100
+  const requestedPage = Number(query.page)
+  const requestedLimit = Number(query.limit)
+  const page = Math.max(1, Number.isFinite(requestedPage) ? requestedPage : 1)
+  const limit = Math.min(
+    maxLimit,
+    Math.max(
+      1,
+      Number.isFinite(requestedLimit) ? requestedLimit : defaultLimit,
+    ),
+  )
+  return { page, limit }
+}
+
+export function paginationMeta(page: number, limit: number, total: number) {
+  const safeLimit = Math.max(1, limit)
+  const totalPages = Math.ceil(total / safeLimit) || 0
+  return {
+    page,
+    limit,
+    total,
+    totalPages,
+    hasMore: page * safeLimit < total,
+  }
+}
+
+export function escapeRegex(value: string) {
+  return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+export function listSearchRegex(value: unknown) {
+  const trimmed = String(value || "").trim()
+  if (!trimmed) return null
+  return new RegExp(escapeRegex(trimmed), "i")
+}
+
+export function applySearchOr(
+  query: Record<string, unknown>,
+  searchOr: Array<Record<string, unknown>>,
+) {
+  if (!searchOr.length) return
+  if (query.$or) {
+    query.$and = [{ $or: query.$or }, { $or: searchOr }]
+    delete query.$or
+    return
+  }
+  query.$or = searchOr
+}
+
+export function documentListSort(sort?: unknown): Record<string, 1 | -1> {
+  switch (String(sort || "").trim()) {
+    case "date-asc":
+      return { createdAt: 1 }
+    case "amount-desc":
+      return { subTotal: -1 }
+    case "amount-asc":
+      return { subTotal: 1 }
+    case "client-asc":
+      return { "client.name": 1 }
+    case "client-desc":
+      return { "client.name": -1 }
+    case "status-asc":
+      return { status: 1, createdAt: -1 }
+    case "status-desc":
+      return { status: -1, createdAt: -1 }
+    case "invoice-asc":
+      return { invoiceNumber: 1 }
+    case "invoice-desc":
+      return { invoiceNumber: -1 }
+    default:
+      return { createdAt: -1 }
+  }
+}
+
 export function generateDocumentNumber(prefix: string) {
   const ts = Date.now().toString().slice(-8)
   const rand = Math.floor(Math.random() * 9000 + 1000)

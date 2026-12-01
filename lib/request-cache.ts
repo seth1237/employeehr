@@ -3,6 +3,12 @@ type CacheEntry<T> = { at: number; data: T }
 const memory = new Map<string, CacheEntry<unknown>>()
 const inflight = new Map<string, Promise<unknown>>()
 
+export const CATALOGUE_TTL = {
+  branding: 60_000,
+  branches: 45_000,
+  products: 30_000,
+} as const
+
 export function cachedRequest<T>(
   key: string,
   ttlMs: number,
@@ -32,4 +38,13 @@ export function cachedRequest<T>(
 export function clearCachedRequest(key: string) {
   memory.delete(key)
   inflight.delete(key)
+}
+
+export function clearCachedRequestPrefix(prefix: string) {
+  for (const key of [...memory.keys()]) {
+    if (key.startsWith(prefix)) memory.delete(key)
+  }
+  for (const key of [...inflight.keys()]) {
+    if (key.startsWith(prefix)) inflight.delete(key)
+  }
 }

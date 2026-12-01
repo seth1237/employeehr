@@ -248,7 +248,7 @@ export default function AdminDispatchManagementPage() {
       try {
         setLoading(true)
         const [invoicesRes, usersRes, brandingRes] = await Promise.all([
-          fetch(`${API_URL}/api/stock/invoices`, { headers }),
+          fetch(`${API_URL}/api/stock/invoices?page=1&limit=50`, { headers }),
           fetch(`${API_URL}/api/users`, { headers }),
           fetch(`${API_URL}/api/company/branding`, { headers }),
         ])

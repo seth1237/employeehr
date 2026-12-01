@@ -64,7 +64,7 @@ function SupplierInvoicesContent() {
         procurementApi.getSuppliers(),
         cashBankingApi.getAccounts(),
         companyApi.getBranding(),
-        stockApi.getProducts()
+        stockApi.getProducts({ lite: true, limit: 50 })
       ])
       if (invRes?.success) setInvoices(invRes.data)
       if (grnRes?.success) setGrns(grnRes.data)

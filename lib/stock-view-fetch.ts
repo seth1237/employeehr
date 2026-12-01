@@ -29,17 +29,10 @@ export const STOCK_VIEW_FETCHES: Record<
       "clients",
       "branding",
     ],
+    productsLite: true,
   },
   wms: {
-    keys: [
-      "categories",
-      "products",
-      "branches",
-      "entries",
-      "manufacturers",
-      "warehouseLocations",
-    ],
-    productsLite: true,
+    keys: ["warehouses"],
   },
   status: {
     keys: [
@@ -52,9 +45,11 @@ export const STOCK_VIEW_FETCHES: Record<
       "manufacturers",
       "warehouseLocations",
     ],
+    productsLite: true,
   },
   analytics: {
     keys: ["categories", "products", "sales", "entries", "invoices", "quotations"],
+    productsLite: true,
   },
   history: {
     keys: [
@@ -67,6 +62,7 @@ export const STOCK_VIEW_FETCHES: Record<
       "clients",
       "invoices",
     ],
+    productsLite: true,
   },
   outsourced: {
     keys: [
@@ -79,6 +75,7 @@ export const STOCK_VIEW_FETCHES: Record<
       "invoices",
       "branding",
     ],
+    productsLite: true,
   },
   services: {
     keys: ["categories", "products", "quotations", "clients", "branding"],

@@ -279,10 +279,10 @@ function TendersPageInner() {
         usersRes,
         branchesRes,
       ] = await Promise.all([
-        fetch(`${API_URL}/api/stock/products`, { headers: getAuthHeaders() }),
+        fetch(`${API_URL}/api/stock/products?lite=1&page=1&limit=50`, { headers: getAuthHeaders() }),
         fetch(`${API_URL}/api/stock/tenders`, { headers: getAuthHeaders() }),
-        stockApi.getClients(),
-        stockApi.getSavedClients(),
+        stockApi.getClients(1, 50),
+        stockApi.getSavedClients(1, 50),
         fetch(`${API_URL}/api/company/branding`, { headers: getAuthHeaders() }),
         fetch(`${API_URL}/api/company/invoice-settings`, {
           headers: getAuthHeaders(),

@@ -49,7 +49,7 @@ function GRNContent() {
         procurementApi.getGRNs(),
         procurementApi.getPurchaseOrders(),
         procurementApi.getSuppliers(),
-        stockApi.getProducts(),
+        stockApi.getProducts({ lite: true, limit: 50 }),
         companyApi.getBranding()
       ])
       if (grnRes?.success) setGrns(grnRes.data)

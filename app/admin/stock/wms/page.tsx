@@ -1,5 +1,7 @@
-import { StockManagerContent } from "@/components/admin/stock/stock-manager-content"
+"use client"
+
+import { WmsPage } from "@/components/admin/stock/wms-page"
 
 export default function WarehouseManagementSystemPage() {
-  return <StockManagerContent view="wms" />
+  return <WmsPage />
 }

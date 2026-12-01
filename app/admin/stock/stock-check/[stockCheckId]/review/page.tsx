@@ -96,7 +96,7 @@ export default function StockCheckReviewPage() {
           : ""
 
         const productRes = await fetchJson(
-          `/api/stock/products?warehouseId=${stockData.warehouse._id}${categoryQuery}`,
+          `/api/stock/products?page=1&limit=100&warehouseId=${stockData.warehouse._id}${categoryQuery}`,
         )
 
         if (!productRes.response.ok || !productRes.data) {

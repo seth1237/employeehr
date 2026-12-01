@@ -44,7 +44,7 @@ export default function ImportationPage() {
 
       const [mf, pr, brandingResult] = await Promise.all([
         fetchJson('/api/stock/manufacturers', { headers }),
-        fetchJson('/api/stock/products', { headers }),
+        fetchJson('/api/stock/products?lite=1&page=1&limit=50', { headers }),
         fetchJson('/api/company/branding', { headers }),
       ])
 

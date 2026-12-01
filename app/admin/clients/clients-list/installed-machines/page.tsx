@@ -34,8 +34,8 @@ export default function InstalledMachinesPage() {
         async () => {
           const [mRes, clientsRes, productsRes] = await Promise.all([
             stockApi.getInstalledMachines(),
-            stockApi.getAccountsClients(),
-            stockApi.getProducts(),
+            stockApi.getAccountsClients(1, 50),
+            stockApi.getProducts({ lite: true, limit: 50 }),
           ]);
           setMachines(
             (mRes &&

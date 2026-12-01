@@ -13,6 +13,7 @@ import { StockClient } from "../models/StockClient"
 import { QuotationFollowUp } from "../models/QuotationFollowUp"
 import { StockServiceJob } from "../models/StockServiceJob"
 import { User } from "../models/User"
+import { notifyTechnicalService } from "../lib/engineer-notify"
 import { Types } from "mongoose"
 import { Company } from "../models/Company"
 import { CustomerDeliveryFeedback } from "../models/CustomerDeliveryFeedback"
@@ -974,6 +975,16 @@ export class CrmController {
         createdBy: req.user?.userId
       })
       await ticket.save()
+      void notifyTechnicalService({
+        org_id: String(req.org_id || ticket.org_id || ""),
+        type: "ticketAssigned",
+        actorId: String(req.user?.userId || ""),
+        userIds: ticket.assignedTechnician_id ? [String(ticket.assignedTechnician_id)] : [],
+        title: "New service request",
+        message: ticket.title || "A fault report was raised",
+        related_entity_type: "ticket",
+        related_entity_id: String(ticket._id),
+      }).catch(() => undefined)
       return res.status(201).json({ success: true, data: ticket })
     } catch (error) {
       return res.status(500).json({ success: false, message: "Failed to create ticket", error })

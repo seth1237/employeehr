@@ -82,8 +82,8 @@ function ProductAnalyticsInner() {
       const token = getToken()
       const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` }
       const [productsRes, salesRes, brandingRes] = await Promise.all([
-        fetch(`${API_URL}/api/stock/products`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/api/stock/sales`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/api/stock/products?lite=1&page=1&limit=50`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/api/stock/sales?page=1&limit=100`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/api/company/branding`, { headers }),
       ])
 

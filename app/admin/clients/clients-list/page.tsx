@@ -285,7 +285,9 @@ export default function AccountsClientsPage() {
     if (!selectedClient) return;
     setExportingStatement(true);
     try {
-      const response = await fetch(`${API_URL}/api/stock/invoices`, {
+      const response = await fetch(
+        `${API_URL}/api/stock/invoices?page=1&limit=100&q=${encodeURIComponent(selectedClient.client.name || "")}`,
+        {
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${getToken()}`,
@@ -605,46 +607,6 @@ export default function AccountsClientsPage() {
           }
           if (!selectedClientKey && data.length > 0)
             setSelectedClientKey(data[0].key);
-
-          void Promise.all([
-            stockApi.getAccountsClients(),
-            stockApi.getSavedClients(),
-          ])
-            .then(([allAccountsResponse, allClientsResponse]) => {
-              if (generation !== clientLoadGeneration.current) return;
-              const allRows = mergeClientRows(
-                (allAccountsResponse.data || []) as AccountsClientRow[],
-                (allClientsResponse.data || []) as Array<{
-                  key?: string;
-                  name: string;
-                  number: string;
-                  location: string;
-                  contactPerson?: string;
-                  email?: string;
-                  contacts?: ClientContact[];
-                  groupIds?: string[];
-                }>,
-              );
-              setRows(allRows);
-              const remainingRoles = allRows.flatMap((row) =>
-                (row.contacts || []).map((contact) =>
-                  String(contact.role || "").trim(),
-                ),
-              );
-              if (remainingRoles.some(Boolean)) {
-                setContactRoles((current) =>
-                  Array.from(
-                    new Set([
-                      ...current,
-                      ...remainingRoles.filter(Boolean),
-                    ]),
-                  ),
-                );
-              }
-            })
-            .catch(() => {
-              // The first 20 saved clients remain available if enrichment fails.
-            });
         },
         opts,
         setRefreshing,

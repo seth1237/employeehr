@@ -235,6 +235,7 @@ export const NAV_ICONS: Record<string, LucideIcon> = {
   "/engineer/leave": Palmtree,
   "/engineer/payroll": Banknote,
   "/engineer/tools": Hammer,
+  "/engineer/settings": Settings,
   "/admin/clients/technical-service/tools": Hammer,
   "/admin/clients/technical-service/qr-codes": QrCode,
   "/admin/clients/technical-service/reports": ScanLine,

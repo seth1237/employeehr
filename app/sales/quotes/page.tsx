@@ -140,8 +140,8 @@ export default function SalesQuotesPage() {
   const load = useCallback(async () => {
     try {
       const [quoteRes, invoiceRes] = await Promise.all([
-        stockApi.getQuotations(),
-        stockApi.getInvoices().catch(() => ({ data: [] as StockInvoice[] })),
+        stockApi.getQuotations(1, 20),
+        stockApi.getInvoices(1, 20).catch(() => ({ data: [] as StockInvoice[] })),
       ])
       setQuotes(quoteRes.data || [])
       setInvoices(invoiceRes.data || [])

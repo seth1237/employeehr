@@ -135,7 +135,7 @@ export default function ClientCommunicationStandard({ docText }: { docText: stri
     const load = async () => {
       try {
         setLoading(true)
-        const [usersRes, quotationsRes] = await Promise.all([api.users.getAll(), stockApi.getQuotations()])
+        const [usersRes, quotationsRes] = await Promise.all([api.users.getAll(), stockApi.getQuotations(1, 50)])
         setUsers((usersRes.data || []) as any[])
         const docs = quotationsRes.data || []
         const oneWeek = Date.now() - 7 * 24 * 60 * 60 * 1000

@@ -25,6 +25,7 @@ const navigation = [
   { name: "Payroll", href: "/engineer/payroll" },
   { name: "Expenses", href: "/engineer/expenses" },
   { name: "Tools of work", href: "/engineer/tools" },
+  { name: "Settings", href: "/engineer/settings" },
 ]
 
 export function EngineerSidebar({ isOpen = false, onToggle }: { isOpen?: boolean; onToggle?: () => void }) {

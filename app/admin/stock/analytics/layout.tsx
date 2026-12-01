@@ -63,7 +63,7 @@ function AnalyticsLayoutInner({ children }: { children: React.ReactNode }) {
         "Content-Type": "application/json",
         Authorization: `Bearer ${getToken()}`,
       }
-      const res = await fetch(`${API_URL}/api/stock/products`, { headers })
+      const res = await fetch(`${API_URL}/api/stock/products?lite=1&page=1&limit=50`, { headers })
       if (res.ok) {
         const json = await res.json()
         setProducts(json.data || json || [])

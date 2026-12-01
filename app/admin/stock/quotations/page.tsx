@@ -275,7 +275,16 @@ function QuotationsPageInner() {
   );
   const [page, setPage] = useState(1);
   const pageSize = 20;
+  const [quotationsMeta, setQuotationsMeta] = useState({
+    page: 1,
+    limit: 20,
+    total: 0,
+    totalPages: 1,
+    hasMore: false,
+    summary: { total: 0, amount: 0, pending: 0, draft: 0, converted: 0 },
+  });
   const quotationLoadGeneration = useRef(0);
+  const quotationsReady = useRef(false);
 
   const [showCreate, setShowCreate] = useState(false);
   const appliedEditId = useRef<string | null>(null);
@@ -380,9 +389,12 @@ function QuotationsPageInner() {
   const loadProducts = async (generation: number) => {
     setProductsError("");
     try {
-      const response = await fetch(`${API_URL}/api/stock/products?lite=1`, {
-        headers: getAuthHeaders(),
-      });
+      const response = await fetch(
+        `${API_URL}/api/stock/products?lite=1&page=1&limit=50`,
+        {
+          headers: getAuthHeaders(),
+        },
+      );
       const json = await response.json().catch(() => null);
       if (generation !== quotationLoadGeneration.current) return;
 
@@ -417,15 +429,13 @@ function QuotationsPageInner() {
       const [
         categoriesJson,
         activityClientsRes,
-        savedClientsRes,
         brandingJson,
         invoiceSettingsJson,
         usersJson,
         branchesJson,
       ] = await Promise.all([
         fetchJsonSafe(`${API_URL}/api/stock/categories`),
-        stockApi.getClients().catch(() => ({ data: [] })),
-        stockApi.getSavedClients().catch(() => ({ data: [] })),
+        stockApi.getClients(1, 50).catch(() => ({ data: [] })),
         fetchJsonSafe(`${API_URL}/api/company/branding`),
         fetchJsonSafe(`${API_URL}/api/company/invoice-settings`),
         fetchJsonSafe(`${API_URL}/api/users`),
@@ -435,9 +445,8 @@ function QuotationsPageInner() {
 
       setCategories(categoriesJson.data || []);
       const activityClients = (activityClientsRes.data || []) as Client[];
-      const savedClients = (savedClientsRes.data || []) as Client[];
       const mergedClientsMap = new Map<string, Client>();
-      for (const client of [...activityClients, ...savedClients]) {
+      for (const client of activityClients) {
         const key = `${String(client.name || "")
           .trim()
           .toLowerCase()}|${String(client.number || "")
@@ -458,21 +467,7 @@ function QuotationsPageInner() {
     });
 
     try {
-      const firstPage = await stockApi.getQuotations(1, 20);
-      if (generation !== quotationLoadGeneration.current) return;
-      setQuotations((firstPage?.data || []) as Quotation[]);
-
-      if (firstPage?.meta?.hasMore) {
-        void stockApi
-          .getQuotations()
-          .then((allRes) => {
-            if (generation !== quotationLoadGeneration.current) return;
-            setQuotations((allRes?.data || []) as Quotation[]);
-          })
-          .catch(() => {
-            // The first page remains usable if background loading is interrupted.
-          });
-      }
+      await loadQuotationsList(generation);
     } catch {
       toast({
         title: "Error",
@@ -482,6 +477,32 @@ function QuotationsPageInner() {
     } finally {
       finishDataLoad(silent, setLoading, setRefreshing);
     }
+  };
+
+  const loadQuotationsList = async (generation: number) => {
+    const res = await stockApi.getQuotations(page, pageSize, {
+      q: quotationSearch.trim() || undefined,
+      status: statusFilter === "all" ? undefined : statusFilter,
+      sort: sortBy,
+    });
+    if (generation !== quotationLoadGeneration.current) return;
+    setQuotations((res?.data || []) as Quotation[]);
+    const meta = res?.meta || {};
+    setQuotationsMeta({
+      page: Number(meta.page || page),
+      limit: Number(meta.limit || pageSize),
+      total: Number(meta.total || 0),
+      totalPages: Math.max(1, Number(meta.totalPages || 1)),
+      hasMore: Boolean(meta.hasMore),
+      summary: {
+        total: Number(meta.summary?.total ?? meta.total ?? 0),
+        amount: Number(meta.summary?.amount || 0),
+        pending: Number(meta.summary?.pending || 0),
+        draft: Number(meta.summary?.draft || 0),
+        converted: Number(meta.summary?.converted || 0),
+      },
+    });
+    quotationsReady.current = true;
   };
 
   const fetchCurrentUserDetails = async () => {
@@ -640,6 +661,60 @@ function QuotationsPageInner() {
     loadData();
   }, []);
 
+  useEffect(() => {
+    if (!quotationsReady.current) return;
+    const generation = ++quotationLoadGeneration.current;
+    void loadQuotationsList(generation).catch(() => {
+      toast({
+        title: "Error",
+        description: "Failed to load quotations",
+        variant: "destructive",
+      });
+    });
+  }, [page, quotationSearch, statusFilter, sortBy]);
+
+  useEffect(() => {
+    const query = productSearch.trim();
+    if (query.length < 2 || isQuickCreateCode(query)) return;
+    const timer = window.setTimeout(() => {
+      void stockApi.searchProducts(query, 12).then((res) => {
+        const hits = (res.data || []) as Product[];
+        if (!hits.length) return;
+        setProducts((current) => {
+          const byId = new Map(current.map((product) => [product._id, product]));
+          for (const product of hits) byId.set(product._id, product);
+          return Array.from(byId.values());
+        });
+      });
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [productSearch]);
+
+  useEffect(() => {
+    const query = existingClientSearch.trim();
+    const timer = window.setTimeout(() => {
+      void stockApi
+        .getClients(1, 50, query ? { q: query } : undefined)
+        .then((res) => {
+          const rows = (res.data || []) as Client[];
+          const mergedClientsMap = new Map<string, Client>();
+          for (const client of rows) {
+            const key = `${String(client.name || "")
+              .trim()
+              .toLowerCase()}|${String(client.number || "")
+              .trim()
+              .toLowerCase()}|${String(client.location || "")
+              .trim()
+              .toLowerCase()}`;
+            if (!key || mergedClientsMap.has(key)) continue;
+            mergedClientsMap.set(key, { ...client, key });
+          }
+          setClients(Array.from(mergedClientsMap.values()));
+        });
+    }, query ? 250 : 0);
+    return () => window.clearTimeout(timer);
+  }, [existingClientSearch]);
+
   const primaryColor = branding.primaryColor || "#0f766e";
   const secondaryColor = branding.secondaryColor || "#0ea5e9";
   const primarySoftColor = hexToRgba(primaryColor, 0.08);
@@ -652,99 +727,23 @@ function QuotationsPageInner() {
     quotation.createdBy ||
     "System User";
 
-  const filteredQuotations = quotations.filter((quotation) => {
-    const query = quotationSearch.trim().toLowerCase();
-    if (statusFilter !== "all" && quotation.status !== statusFilter)
-      return false;
-    if (!query) return true;
-    return (
-      quotation.quotationNumber.toLowerCase().includes(query) ||
-      quotation.client.name.toLowerCase().includes(query) ||
-      quotation.client.number.toLowerCase().includes(query) ||
-      quotation.client.location.toLowerCase().includes(query) ||
-      getSellerName(quotation).toLowerCase().includes(query)
-    );
-  });
-
-  const sortedQuotations = useMemo(() => {
-    return [...filteredQuotations].sort((a, b) => {
-      const aDate = new Date(a.createdAt).getTime();
-      const bDate = new Date(b.createdAt).getTime();
-      const aClient = a.client.name.toLowerCase();
-      const bClient = b.client.name.toLowerCase();
-      const aOwner = getSellerName(a).toLowerCase();
-      const bOwner = getSellerName(b).toLowerCase();
-      const aAmount = Number(a.subTotal || 0);
-      const bAmount = Number(b.subTotal || 0);
-      const aStatus = a.status.toLowerCase();
-      const bStatus = b.status.toLowerCase();
-
-      switch (sortBy) {
-        case "date-asc":
-          return aDate - bDate;
-        case "client-asc":
-          return aClient.localeCompare(bClient);
-        case "client-desc":
-          return bClient.localeCompare(aClient);
-        case "owner-asc":
-          return aOwner.localeCompare(bOwner);
-        case "owner-desc":
-          return bOwner.localeCompare(aOwner);
-        case "pending-first": {
-          const aPending = a.status === "pending_approval" ? 1 : 0;
-          const bPending = b.status === "pending_approval" ? 1 : 0;
-          if (aPending !== bPending) return bPending - aPending;
-          return bDate - aDate;
-        }
-        case "amount-desc":
-          return bAmount - aAmount;
-        case "amount-asc":
-          return aAmount - bAmount;
-        case "status-asc":
-          return aStatus.localeCompare(bStatus);
-        case "status-desc":
-          return bStatus.localeCompare(aStatus);
-        case "date-desc":
-        default:
-          return bDate - aDate;
-      }
-    });
-  }, [filteredQuotations, sortBy]);
-
-  const totalPages = Math.max(1, Math.ceil(sortedQuotations.length / pageSize));
+  const filteredQuotations = quotations;
+  const totalPages = Math.max(1, quotationsMeta.totalPages || 1);
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
   }, [page, totalPages]);
 
-  const pagedQuotations = useMemo(() => {
-    const start = (page - 1) * pageSize;
-    return sortedQuotations.slice(start, start + pageSize);
-  }, [page, sortedQuotations]);
+  const pagedQuotations = quotations;
 
   const visiblePages = useMemo(() => {
     const count = Math.min(8, totalPages);
     return Array.from({ length: count }, (_, index) => index + 1);
   }, [totalPages]);
 
-  const summary = useMemo(() => {
-    return quotations.reduce(
-      (acc, quotation) => {
-        acc.total += 1;
-        acc.amount += Number(quotation.subTotal || 0);
-        if (quotation.status === "pending_approval") acc.pending += 1;
-        if (quotation.status === "draft") acc.draft += 1;
-        if (quotation.status === "converted") acc.converted += 1;
-        return acc;
-      },
-      { total: 0, amount: 0, pending: 0, draft: 0, converted: 0 },
-    );
-  }, [quotations]);
+  const summary = quotationsMeta.summary;
 
   const pendingApprovalQuotations = filteredQuotations.filter(
     (quotation) => quotation.status === "pending_approval",
-  );
-  const activeQuotations = filteredQuotations.filter(
-    (quotation) => quotation.status !== "pending_approval",
   );
 
   const filteredClients = clients.filter((client) => {
@@ -2825,7 +2824,7 @@ function QuotationsPageInner() {
             <div>
               <CardTitle className="text-base">Quotation list</CardTitle>
               <p className="text-sm text-muted-foreground">
-                Showing {sortedQuotations.length} of {filteredQuotations.length}{" "}
+                Showing {pagedQuotations.length} of {quotationsMeta.total}{" "}
                 quotations
               </p>
             </div>
@@ -2835,7 +2834,7 @@ function QuotationsPageInner() {
           </div>
         </CardHeader>
         <CardContent className="p-0">
-          {sortedQuotations.length === 0 ? (
+          {pagedQuotations.length === 0 ? (
             <EmptyState
               title={
                 quotations.length === 0
@@ -3141,12 +3140,12 @@ function QuotationsPageInner() {
             )}
           </StickyActionBar>
 
-          {sortedQuotations.length > 0 && (
+          {quotationsMeta.total > 0 && (
             <div className="flex flex-col gap-3 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="text-sm text-muted-foreground">
                 Showing {(page - 1) * pageSize + 1}–
-                {Math.min(page * pageSize, sortedQuotations.length)} of{" "}
-                {sortedQuotations.length}
+                {Math.min(page * pageSize, quotationsMeta.total)} of{" "}
+                {quotationsMeta.total}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button

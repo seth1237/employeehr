@@ -40,12 +40,18 @@ export default function TrendsAnalyticsPage() {
     try {
       const token = localStorage.getItem("token")
       const [productsRes, salesRes] = await Promise.all([
-        fetch(`${API_URL}/api/stock/products`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/api/stock/sales`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/api/stock/products?lite=1&page=1&limit=50`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/api/stock/sales?page=1&limit=100`, { headers: { Authorization: `Bearer ${token}` } }),
       ])
 
-      if (productsRes.ok) setProducts(await productsRes.json())
-      if (salesRes.ok) setSales(await salesRes.json())
+      if (productsRes.ok) {
+        const productsJson = await productsRes.json()
+        setProducts(productsJson.data || productsJson || [])
+      }
+      if (salesRes.ok) {
+        const salesJson = await salesRes.json()
+        setSales(salesJson.data || salesJson || [])
+      }
 
       if (!dateStart && !dateEnd) {
         const end = new Date()

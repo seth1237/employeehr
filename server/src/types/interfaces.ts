@@ -64,6 +64,18 @@ export interface IUser {
   };
   lastLoginAt?: Date;
   lastActiveAt?: Date;
+  engineerNotify?: {
+    mode?: "all" | "selective" | "off";
+    types?: {
+      assignedDuty?: boolean;
+      scheduledReminder?: boolean;
+      leaveApproval?: boolean;
+      ticketAssigned?: boolean;
+      jobUpdates?: boolean;
+      expenseUpdates?: boolean;
+      toolUpdates?: boolean;
+    };
+  };
   createdAt?: Date;
   updatedAt?: Date;
 }

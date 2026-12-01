@@ -1,4 +1,4 @@
-import { fetchNoStore } from './apiFetch'
+import { fetchMaybeCached } from './apiFetch'
 import { getToken } from './auth'
 import { parseApiJson, type SafeApiJson } from './safe-json'
 
@@ -70,7 +70,7 @@ export async function fetchJson<T = any>(input: RequestInfo, init?: RequestInit)
     ...(token ? { 'Authorization': `Bearer ${token}` } : {})
   }
   
-  const response = await fetchNoStore(input, {
+  const response = await fetchMaybeCached(input, {
     ...init,
     headers
   })

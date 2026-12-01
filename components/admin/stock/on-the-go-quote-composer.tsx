@@ -129,8 +129,8 @@ export function OnTheGoQuoteComposer() {
     ;(async () => {
       try {
         const [clientRes, productRes, brandingRes, settingsRes] = await Promise.all([
-          stockApi.getSavedClients().catch(() => ({ data: [] })),
-          stockApi.getProducts().catch(() => ({ data: [] })),
+          stockApi.getClients(1, 50).catch(() => ({ data: [] })),
+          stockApi.getProducts({ lite: true, limit: 50 }).catch(() => ({ data: [] })),
           companyApi.getBranding().catch(() => ({ data: {} })),
           companyApi.getInvoiceSettings().catch(() => ({ data: {} })),
         ])

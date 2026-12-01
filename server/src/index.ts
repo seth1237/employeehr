@@ -182,7 +182,34 @@ app.use(express.urlencoded({ extended: true, limit: "10mb" }))
 
 app.use(sanitizeInput)
 app.use(apiLimiter)
+function isCatalogueApiRequest(req: { method?: string; originalUrl?: string; url?: string }) {
+  if (String(req.method || "").toUpperCase() !== "GET") return false
+  const [path, query = ""] = String(req.originalUrl || req.url || "").split("?")
+  const normalized = path.replace(/\/$/, "") || "/"
+  if (normalized === "/api/company/branding") return true
+  if (normalized === "/api/branches") return true
+  if (normalized === "/api/stock/categories") return true
+  if (normalized === "/api/stock/manufacturers") return true
+  if (normalized === "/api/stock/products") {
+    const params = new URLSearchParams(query)
+    return (
+      params.get("lite") === "1" ||
+      Boolean(params.get("q") || params.get("search"))
+    )
+  }
+  return false
+}
+
 app.use("/api", (req, res, next) => {
+  if (isCatalogueApiRequest(req)) {
+    const maxAge =
+      String(req.originalUrl || "").includes("/api/stock/products") ? 30 : 45
+    res.setHeader("Cache-Control", `private, max-age=${maxAge}`)
+    res.setHeader("Vary", "Authorization")
+    res.removeHeader("Pragma")
+    res.removeHeader("Expires")
+    return next()
+  }
   delete req.headers["if-none-match"]
   delete req.headers["if-modified-since"]
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private")

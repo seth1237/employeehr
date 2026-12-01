@@ -3,9 +3,21 @@
 import { getToken, logout } from "./auth";
 import API_URL, { getApiUrl } from "./apiBase";
 import { machineQrPublicOrigin } from "./machine-qr";
-import { fetchNoStore, readResponseText, withNoStoreHeaders } from "./apiFetch";
+import {
+  fetchCached,
+  fetchNoStore,
+  invalidateCatalogueHttpCache,
+  isCatalogueGet,
+  readResponseText,
+  withNoStoreHeaders,
+} from "./apiFetch";
 import { parseApiJson } from "./safe-json";
-import { cachedRequest, clearCachedRequest } from "./request-cache";
+import {
+  CATALOGUE_TTL,
+  cachedRequest,
+  clearCachedRequest,
+  clearCachedRequestPrefix,
+} from "./request-cache";
 import type {
   ApiResponse,
   LoginRequest,
@@ -58,21 +70,34 @@ class ApiClient {
     }
 
     try {
+      const catalogueGet = isCatalogueGet(endpoint, method);
       const requestInit: RequestInit = {
         ...options,
-        cache: "no-store",
-        headers: withNoStoreHeaders(headers),
+        cache: catalogueGet ? "default" : "no-store",
+        headers: catalogueGet ? headers : withNoStoreHeaders(headers),
       };
-      let response = await fetchNoStore(`${this.baseURL}${endpoint}`, requestInit);
+      const url = `${this.baseURL}${endpoint}`;
+      let response = catalogueGet
+        ? await fetchCached(url, requestInit)
+        : await fetchNoStore(url, requestInit);
       let text = await readResponseText(response);
 
-      // CORS 304 / empty cached bodies: retry once with a cache-buster.
+      // CORS 304 / empty cached bodies: retry once. Catalogues reload
+      // the same URL so they stay cacheable; live GETs keep `_=`.
       if (!text.trim() && response.status !== 204 && response.status !== 401 && options.method !== "HEAD") {
-        response = await fetchNoStore(
-          `${this.baseURL}${endpoint}${endpoint.includes("?") ? "&" : "?"}_=${Date.now()}`,
-          { ...requestInit, cache: "reload" },
-        );
+        if (catalogueGet) {
+          response = await fetchCached(url, { ...requestInit, cache: "reload" });
+        } else {
+          response = await fetchNoStore(
+            `${url}${endpoint.includes("?") ? "&" : "?"}_=${Date.now()}`,
+            { ...requestInit, cache: "reload" },
+          );
+        }
         text = await readResponseText(response);
+      }
+
+      if (method !== "GET" && method !== "HEAD" && response.ok) {
+        this.invalidateCatalogues(endpoint);
       }
 
       const data = parseApiJson(text);
@@ -155,6 +180,27 @@ class ApiClient {
         stack: fullError.stack,
       });
       throw error;
+    }
+  }
+
+  private invalidateCatalogues(endpoint: string) {
+    if (endpoint.includes("/api/company/branding")) {
+      clearCachedRequest("company:branding");
+      invalidateCatalogueHttpCache("branding");
+    }
+    if (endpoint.includes("/api/branches")) {
+      clearCachedRequestPrefix("branches:list");
+      invalidateCatalogueHttpCache("branches");
+    }
+    if (endpoint.includes("/api/stock/products")) {
+      clearCachedRequestPrefix("products:search:");
+      invalidateCatalogueHttpCache("products");
+    }
+    if (endpoint.includes("/api/stock/categories")) {
+      invalidateCatalogueHttpCache("categories");
+    }
+    if (endpoint.includes("/api/stock/manufacturers")) {
+      invalidateCatalogueHttpCache("manufacturers");
     }
   }
 
@@ -416,7 +462,7 @@ export const reportsApi = {
 
 export const companyApi = {
   getBranding: () =>
-    cachedRequest("company:branding", 60_000, () =>
+    cachedRequest("company:branding", CATALOGUE_TTL.branding, () =>
       client.get<any>("/api/company/branding"),
     ),
   getInvoiceSettings: () => client.get<any>("/api/company/invoice-settings"),
@@ -509,6 +555,7 @@ export const companyApi = {
     salesNightOutAmount?: number;
   }) => {
     clearCachedRequest("company:branding")
+    invalidateCatalogueHttpCache("branding")
     // If logoFile is provided, use FormData instead of JSON
     if (data.logoFile) {
       const token = getToken();
@@ -875,17 +922,38 @@ export const meetingsApi = {
   getTeamStats: () => client.get<any>("/api/meetings/stats/team"),
 };
 
+type StockListQuery = {
+  page?: number
+  limit?: number
+  q?: string
+  status?: string
+  sort?: string
+  lite?: boolean
+  categoryIds?: string
+  warehouseId?: string
+}
+
+function withStockListQuery(path: string, opts?: StockListQuery) {
+  const search = new URLSearchParams()
+  search.set("page", String(opts?.page || 1))
+  search.set("limit", String(opts?.limit || 20))
+  if (opts?.q) search.set("q", opts.q)
+  if (opts?.status && opts.status !== "all") search.set("status", opts.status)
+  if (opts?.sort) search.set("sort", opts.sort)
+  if (opts?.lite) search.set("lite", "1")
+  if (opts?.categoryIds) search.set("categoryIds", opts.categoryIds)
+  if (opts?.warehouseId) search.set("warehouseId", opts.warehouseId)
+  return `${path}?${search.toString()}`
+}
+
 // Stock API
 export const stockApi = {
-  getClients: () => client.get<any[]>("/api/stock/clients"),
+  getClients: (page = 1, limit = 50, extra?: { q?: string }) =>
+    client.get<any[]>(withStockListQuery("/api/stock/clients", { page, limit, q: extra?.q })),
   getClientInsights: () => client.get<any>("/api/stock/clients/insights"),
-  getSavedClients: (page?: number, limit?: number) =>
+  getSavedClients: (page = 1, limit = 20) =>
     client.get<any[]>(
-      `/api/stock/clients/saved${
-        page || limit
-          ? `?page=${page || 1}&limit=${limit || 20}`
-          : ""
-      }`,
+      withStockListQuery("/api/stock/clients/saved", { page, limit }),
     ),
   getClientContactRoles: () =>
     client.get<string[]>("/api/stock/clients/contact-roles"),
@@ -949,7 +1017,26 @@ export const stockApi = {
   deleteClientGroup: (groupId: string) =>
     client.delete<any>(`/api/stock/clients/groups/${groupId}`),
 
-  getProducts: () => client.get<any[]>("/api/stock/products"),
+  getProducts: (opts?: StockListQuery) =>
+    client.get<any[]>(withStockListQuery("/api/stock/products", { page: 1, limit: 20, ...opts })),
+  searchProducts: (q: string, limit = 12) => {
+    const query = q.trim()
+    const request = () =>
+      client.get<any[]>(
+        withStockListQuery("/api/stock/products", {
+          page: 1,
+          limit,
+          q: query,
+          lite: true,
+        }),
+      )
+    if (query.length < 2) return request()
+    return cachedRequest(
+      `products:search:${query.toLowerCase()}:${limit}`,
+      CATALOGUE_TTL.products,
+      request,
+    )
+  },
   lookupProductByCode: (code: string, context = "confirm") =>
     client.get<any>(
       `/api/stock/products/lookup?code=${encodeURIComponent(code)}&context=${encodeURIComponent(context)}`,
@@ -988,20 +1075,19 @@ export const stockApi = {
       clients: any[]
     }>(`/api/stock/global-search?q=${encodeURIComponent(q)}`),
 
-  getInvoices: () => client.get<any[]>("/api/stock/invoices"),
+  getInvoices: (page = 1, limit = 20, extra?: { q?: string; status?: string; sort?: string }) =>
+    client.get<any[]>(withStockListQuery("/api/stock/invoices", { page, limit, ...extra })),
   getInvoiceById: (invoiceId: string) =>
     client.get<any>(`/api/stock/invoices/${invoiceId}`),
   getInvoiceLifecycle: (invoiceId: string) =>
     client.get<any>(`/api/stock/invoices/${invoiceId}/lifecycle`),
 
-  getQuotations: (page?: number, limit?: number) =>
-    client.get<any[]>(
-      `/api/stock/quotations${
-        page || limit
-          ? `?page=${page || 1}&limit=${limit || 20}`
-          : ""
-      }`,
-    ),
+  getQuotations: (page = 1, limit = 20, extra?: { q?: string; status?: string; sort?: string }) =>
+    client.get<any[]>(withStockListQuery("/api/stock/quotations", { page, limit, ...extra })),
+  getSales: (page = 1, limit = 10, extra?: { q?: string }) =>
+    client.get<any[]>(withStockListQuery("/api/stock/sales", { page, limit, q: extra?.q })),
+  getStockEntries: (page = 1, limit = 10, extra?: { q?: string }) =>
+    client.get<any[]>(withStockListQuery("/api/stock/entries", { page, limit, q: extra?.q })),
   createQuotation: (data: any) => client.post<any>("/api/stock/quotations", data),
   updateQuotation: (quotationId: string, data: any) =>
     client.put<any>(`/api/stock/quotations/${quotationId}`, data),
@@ -1032,6 +1118,10 @@ export const stockApi = {
   },
   getWarehouseLocations: (warehouseId: string) =>
     client.get<any[]>(`/api/stock/warehouses/${warehouseId}/locations`),
+  getWarehouseBins: (warehouseId: string) =>
+    client.get<any[]>(
+      `/api/stock/warehouse-locations?branchId=${encodeURIComponent(warehouseId)}&occupancy=1`,
+    ),
   // Installed machines
   getInstalledMachines: (page?: number, limit?: number, extra?: { q?: string; compact?: boolean; machineId?: string; groupBy?: "client" }) => {
     const search = new URLSearchParams()
@@ -1173,13 +1263,9 @@ export const stockApi = {
   getQuotationFollowUps: (quotationId: string) =>
     client.get<any[]>(`/api/stock/quotations/${quotationId}/followups`),
 
-  getAccountsClients: (page?: number, limit?: number) =>
+  getAccountsClients: (page = 1, limit = 20) =>
     client.get<any[]>(
-      `/api/stock/accounts/clients${
-        page || limit
-          ? `?page=${page || 1}&limit=${limit || 20}`
-          : ""
-      }`,
+      withStockListQuery("/api/stock/accounts/clients", { page, limit }),
     ),
   saveClient: (data: {
     sourceName: string;
@@ -1587,7 +1673,12 @@ const branchesApi = {
     if (filters?.active !== undefined)
       query.append("active", String(filters.active));
     const queryStr = query.toString();
-    return client.get<any[]>(`/api/branches${queryStr ? "?" + queryStr : ""}`);
+    return cachedRequest(
+      `branches:list:${queryStr || "all"}`,
+      CATALOGUE_TTL.branches,
+      () =>
+        client.get<any[]>(`/api/branches${queryStr ? "?" + queryStr : ""}`),
+    );
   },
 
   getById: (id: string) => client.get<any>(`/api/branches/${id}`),
@@ -1993,6 +2084,9 @@ export const crmApi = {
 
 export const engineeringApi = {
   getDashboard: () => client.get<any>("/api/engineering/dashboard"),
+  getNotificationSettings: () => client.get<any>("/api/engineering/settings"),
+  saveNotificationSettings: (data: { mode: string; types: Record<string, boolean> }) =>
+    client.put<any>("/api/engineering/settings", data),
   getWorkOrders: (params?: {
     filter?: string
     status?: string
@@ -2000,6 +2094,7 @@ export const engineeringApi = {
     type?: string
     from?: string
     to?: string
+    compact?: boolean
   }) => {
     const search = new URLSearchParams()
     if (params?.filter) search.set("filter", params.filter)
@@ -2008,6 +2103,7 @@ export const engineeringApi = {
     if (params?.type) search.set("type", params.type)
     if (params?.from) search.set("from", params.from)
     if (params?.to) search.set("to", params.to)
+    if (params?.compact) search.set("compact", "1")
     const query = search.toString()
     return client.get<any[]>(`/api/engineering/work-orders${query ? `?${query}` : ""}`)
   },

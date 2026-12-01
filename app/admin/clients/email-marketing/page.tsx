@@ -344,7 +344,7 @@ function EmailMarketingInner() {
     const loadMetadata = async () => {
       try {
         const [productsRes, branchesRes, brandingRes, rolesRes, groupsRes, categoriesRes, exhibitionsRes] = await Promise.all([
-          fetch(`${API_URL}/api/stock/products`, { headers }),
+          fetch(`${API_URL}/api/stock/products?lite=1&page=1&limit=50`, { headers }),
           fetch(`${API_URL}/api/branches`, { headers }),
           fetch(`${API_URL}/api/company/branding`, { headers }),
           fetch(`${API_URL}/api/stock/clients/contact-roles`, { headers }),

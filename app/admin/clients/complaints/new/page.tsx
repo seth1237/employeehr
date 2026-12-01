@@ -109,7 +109,7 @@ export default function NewComplaintPage() {
     try {
       setLoading(true);
       const [stockRes, accountsRes, brandingRes] = await Promise.all([
-        fetch(`${API_URL}/api/stock/clients`, { headers: getAuthHeaders() }),
+        fetch(`${API_URL}/api/stock/clients?page=1&limit=50`, { headers: getAuthHeaders() }),
         fetch(`${API_URL}/api/stock/accounts/clients`, {
           headers: getAuthHeaders(),
         }),
@@ -201,7 +201,7 @@ export default function NewComplaintPage() {
       setLoadingRelated(true);
       const [invoiceRes, machineRes] = await Promise.all([
         fetch(
-          `${API_URL}/api/stock/invoices?client=${encodeURIComponent(clientName)}`,
+          `${API_URL}/api/stock/invoices?page=1&limit=20&q=${encodeURIComponent(clientName)}`,
           {
             headers: getAuthHeaders(),
           },

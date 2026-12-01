@@ -138,7 +138,7 @@ export default function ClientCommunicationWorkspace({ docText }: { docText: str
         setLoading(true)
         const [usersRes, quotationsRes] = await Promise.all([
           api.users.getAll(),
-          stockApi.getQuotations(),
+          stockApi.getQuotations(1, 50),
         ])
         setUsers((usersRes.data || []) as any[])
         const docs = quotationsRes.data || []

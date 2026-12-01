@@ -45,10 +45,6 @@ import { STOCK_VIEW_FETCHES } from "@/lib/stock-view-fetch";
 import { stockApi } from "@/lib/api";
 import { BarcodeScanField } from "@/components/stock/barcode-scan-field";
 import { printProductLabels } from "@/components/stock/barcode-print";
-const WarehouseManagement = dynamic(() => import("./warehouse-management"), {
-  ssr: false,
-});
-
 const CategoriesManager = dynamic(
   () =>
     import("./categories-manager").then((m) => ({
@@ -249,9 +245,19 @@ export function StockManagerContent({ view }: { view: StockView }) {
   const [entries, setEntries] = useState<StockEntry[]>([]);
   const [quotations, setQuotations] = useState<Quotation[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const emptyListMeta = {
+    page: 1,
+    limit: 10,
+    total: 0,
+    totalPages: 1,
+    hasMore: false,
+  };
+  const [salesMeta, setSalesMeta] = useState(emptyListMeta);
+  const [entriesMeta, setEntriesMeta] = useState(emptyListMeta);
   const [clients, setClients] = useState<ClientSuggestion[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
   const [warehouseLocations, setWarehouseLocations] = useState<any[]>([]);
+  const [warehouses, setWarehouses] = useState<any[]>([]);
   const [manufacturers, setManufacturers] = useState<any[]>([]);
 
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
@@ -317,7 +323,10 @@ export function StockManagerContent({ view }: { view: StockView }) {
   const [productBranchId, setProductBranchId] = useState("");
   const [scannedProduct, setScannedProduct] = useState<Product | null>(null);
   const [generatingBarcodes, setGeneratingBarcodes] = useState(false);
+  const skipInventoryWork = view === "wms";
+
   const filteredClientSuggestions = useMemo(() => {
+    if (view === "wms") return [];
     const seen = new Set<string>();
     const q = clientSearch.trim().toLowerCase();
     return clients
@@ -342,7 +351,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
         );
       })
       .slice(0, 10);
-  }, [clients, clientSearch]);
+  }, [clients, clientSearch, view]);
   const clientSelected = Boolean(
     saleForm.isWalkInClient ||
     (saleForm.buyerName.trim() &&
@@ -411,31 +420,30 @@ export function StockManagerContent({ view }: { view: StockView }) {
       const plan = STOCK_VIEW_FETCHES[view];
       const needed = new Set(plan.keys);
 
+      const pagedKeys = new Set(["sales", "entries", "invoices", "quotations"]);
       const fetchers: Record<string, () => Promise<any>> = {
         categories: () =>
           fetchJson(`${API_URL}/api/stock/categories`, { headers }),
         products: () =>
           fetchJson(
-            `${API_URL}/api/stock/products${plan.productsLite ? "?lite=1" : ""}`,
+            `${API_URL}/api/stock/products?page=1&limit=50${plan.productsLite ? "&lite=1" : ""}`,
             { headers },
           ),
         branding: () =>
           fetchJson(`${API_URL}/api/company/branding`, { headers }),
         users: () => fetchJson(`${API_URL}/api/users`, { headers }),
         branches: () => fetchJson(`${API_URL}/api/branches`, { headers }),
-        sales: () => fetchJson(`${API_URL}/api/stock/sales`, { headers }),
-        invoices: () => fetchJson(`${API_URL}/api/stock/invoices`, { headers }),
-        quotations: () =>
-          fetchJson(`${API_URL}/api/stock/quotations`, { headers }),
-        clients: () => fetchJson(`${API_URL}/api/stock/clients`, { headers }),
-        entries: () => fetchJson(`${API_URL}/api/stock/entries`, { headers }),
+        clients: () =>
+          fetchJson(`${API_URL}/api/stock/clients?page=1&limit=50`, { headers }),
         manufacturers: () =>
           fetchJson(`${API_URL}/api/stock/manufacturers`, { headers }),
         warehouseLocations: () =>
           fetchJson(`${API_URL}/api/stock/warehouse-locations`, { headers }),
+        warehouses: () =>
+          fetchJson(`${API_URL}/api/stock/warehouses`, { headers }),
       };
 
-      const keys = [...needed];
+      const keys = [...needed].filter((k) => !pagedKeys.has(k) && fetchers[k]);
       const results = await Promise.all(keys.map((k) => fetchers[k]()));
 
       const resultsObj: Record<string, any> = {};
@@ -465,6 +473,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
         );
       }
       if (resultsObj.warehouseLocations) setWarehouseLocations(resultsObj.warehouseLocations);
+      if (resultsObj.warehouses) setWarehouses(resultsObj.warehouses || []);
       if (resultsObj.clients) {
         setClients(
           (resultsObj.clients || []).filter(
@@ -491,6 +500,131 @@ export function StockManagerContent({ view }: { view: StockView }) {
   }, []);
 
   useEffect(() => {
+    const keys = STOCK_VIEW_FETCHES[view].keys;
+    if (!keys.includes("sales")) return;
+    const isSalesView = view === "sales";
+    const isHistoryView = view === "history";
+    const page = isSalesView ? salesPage : isHistoryView ? historyPage : 1;
+    const limit = isSalesView || isHistoryView ? 10 : 50;
+    const query = isSalesView
+      ? salesSearch
+      : isHistoryView
+        ? historySearch
+        : "";
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const res = await fetchJson(
+          `${API_URL}/api/stock/sales?page=${page}&limit=${limit}${
+            query.trim() ? `&q=${encodeURIComponent(query.trim())}` : ""
+          }`,
+          { headers },
+        );
+        if (cancelled || res.errorMessage) return;
+        setSales(res.data?.data || []);
+        if (res.data?.meta) {
+          setSalesMeta({
+            page: Number(res.data.meta.page || page),
+            limit: Number(res.data.meta.limit || limit),
+            total: Number(res.data.meta.total || 0),
+            totalPages: Math.max(1, Number(res.data.meta.totalPages || 1)),
+            hasMore: Boolean(res.data.meta.hasMore),
+          });
+        }
+      })();
+    }, query.trim() ? 250 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [view, salesPage, salesSearch, historyPage, historySearch, headers]);
+
+  useEffect(() => {
+    const keys = STOCK_VIEW_FETCHES[view].keys;
+    if (!keys.includes("entries")) return;
+    const page = view === "history" ? historyPage : 1;
+    const limit = view === "history" ? 10 : 50;
+    const query = view === "history" ? historySearch : "";
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const res = await fetchJson(
+          `${API_URL}/api/stock/entries?page=${page}&limit=${limit}${
+            query.trim() ? `&q=${encodeURIComponent(query.trim())}` : ""
+          }`,
+          { headers },
+        );
+        if (cancelled || res.errorMessage) return;
+        setEntries(res.data?.data || []);
+        if (res.data?.meta) {
+          setEntriesMeta({
+            page: Number(res.data.meta.page || page),
+            limit: Number(res.data.meta.limit || limit),
+            total: Number(res.data.meta.total || 0),
+            totalPages: Math.max(1, Number(res.data.meta.totalPages || 1)),
+            hasMore: Boolean(res.data.meta.hasMore),
+          });
+        }
+      })();
+    }, query.trim() ? 250 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [view, historyPage, historySearch, headers]);
+
+  useEffect(() => {
+    const keys = STOCK_VIEW_FETCHES[view].keys;
+    if (!keys.includes("invoices")) return;
+    let cancelled = false;
+    void (async () => {
+      const res = await fetchJson(
+        `${API_URL}/api/stock/invoices?page=1&limit=50`,
+        { headers },
+      );
+      if (cancelled || res.errorMessage) return;
+      setInvoices(res.data?.data || []);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [view, headers]);
+
+  useEffect(() => {
+    const keys = STOCK_VIEW_FETCHES[view].keys;
+    if (!keys.includes("quotations")) return;
+    let cancelled = false;
+    void (async () => {
+      const res = await fetchJson(
+        `${API_URL}/api/stock/quotations?page=1&limit=20`,
+        { headers },
+      );
+      if (cancelled || res.errorMessage) return;
+      setQuotations(res.data?.data || []);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [view, headers]);
+
+  useEffect(() => {
+    const query = saleProductSearch.trim();
+    if (query.length < 2) return;
+    const timer = window.setTimeout(() => {
+      void stockApi.searchProducts(query, 12).then((res) => {
+        const hits = (res.data || []) as Product[];
+        if (!hits.length) return;
+        setProducts((current) => {
+          const byId = new Map(current.map((product) => [product._id, product]));
+          for (const product of hits) byId.set(product._id, product);
+          return Array.from(byId.values());
+        });
+      });
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [saleProductSearch]);
+
+  useEffect(() => {
     if (!selectedAnalyticsProductId && products.length > 0) {
       setSelectedAnalyticsProductId(products[0]._id);
     }
@@ -514,37 +648,47 @@ export function StockManagerContent({ view }: { view: StockView }) {
     setOutsourcedPage(1);
   }, [outsourcedSearch, outsourcedSort]);
 
-  const lowStockProducts = products.filter(
-    (product) => product.currentQuantity <= product.minAlertQuantity,
-  );
-  const totalInventoryUnits = products.reduce(
-    (sum, product) => sum + (product.currentQuantity || 0),
-    0,
-  );
-  const totalStockValue = products.reduce(
-    (sum, product) =>
-      sum +
-      (product.currentQuantity || 0) *
-        Number(product.averageCost || product.startingPrice || 0),
-    0,
-  );
-  const totalSalesValue = sales.reduce(
-    (sum, sale) => sum + (sale.quantitySold || 0) * (sale.soldPrice || 0),
-    0,
-  );
-  const productNameById = new Map(
-    products.map((product) => [product._id, product.name]),
-  );
-  const categoryNameById = new Map(
-    categories.map((category) => [category._id, category.name]),
-  );
-  const branchNameById = new Map(
-    branches.map((branch) => [branch._id, `${branch.name} (${branch.code})`]),
-  );
+  const lowStockProducts = skipInventoryWork
+    ? []
+    : products.filter(
+        (product) => product.currentQuantity <= product.minAlertQuantity,
+      );
+  const totalInventoryUnits = skipInventoryWork
+    ? 0
+    : products.reduce(
+        (sum, product) => sum + (product.currentQuantity || 0),
+        0,
+      );
+  const totalStockValue = skipInventoryWork
+    ? 0
+    : products.reduce(
+        (sum, product) =>
+          sum +
+          (product.currentQuantity || 0) *
+            Number(product.averageCost || product.startingPrice || 0),
+        0,
+      );
+  const totalSalesValue = skipInventoryWork
+    ? 0
+    : sales.reduce(
+        (sum, sale) => sum + (sale.quantitySold || 0) * (sale.soldPrice || 0),
+        0,
+      );
+  const productNameById = skipInventoryWork
+    ? new Map<string, string>()
+    : new Map(products.map((product) => [product._id, product.name]));
+  const categoryNameById = skipInventoryWork
+    ? new Map<string, string>()
+    : new Map(categories.map((category) => [category._id, category.name]));
+  const branchNameById = skipInventoryWork
+    ? new Map<string, string>()
+    : new Map(
+        branches.map((branch) => [branch._id, `${branch.name} (${branch.code})`]),
+      );
   const branchStockByProductId = new Map<string, Map<string, number>>();
   const unassignedStockByProductId = new Map<string, number>();
 
-  entries.forEach((entry) => {
+  if (!skipInventoryWork) entries.forEach((entry) => {
     const productStocks =
       branchStockByProductId.get(entry.productId) || new Map<string, number>();
     const branchKey = entry.branchId ? String(entry.branchId) : "none";
@@ -606,7 +750,9 @@ export function StockManagerContent({ view }: { view: StockView }) {
     return parts.length > 0 ? parts.join(" | ") : "-";
   };
 
-  const warehouseBranchSummaries = branches.map((branch) => {
+  const warehouseBranchSummaries = skipInventoryWork
+    ? []
+    : branches.map((branch) => {
     let totalUnits = 0;
     let stockedProducts = 0;
 
@@ -627,13 +773,17 @@ export function StockManagerContent({ view }: { view: StockView }) {
     };
   });
 
-  const unassignedWarehouseUnits = products.reduce(
-    (sum, product) => sum + (unassignedStockByProductId.get(product._id) || 0),
-    0,
-  );
-  const unassignedWarehouseProducts = products.filter(
-    (product) => (unassignedStockByProductId.get(product._id) || 0) > 0,
-  ).length;
+  const unassignedWarehouseUnits = skipInventoryWork
+    ? 0
+    : products.reduce(
+        (sum, product) => sum + (unassignedStockByProductId.get(product._id) || 0),
+        0,
+      );
+  const unassignedWarehouseProducts = skipInventoryWork
+    ? 0
+    : products.filter(
+        (product) => (unassignedStockByProductId.get(product._id) || 0) > 0,
+      ).length;
 
   const visibleBranchColumns =
     inventoryBranchFilter === "all"
@@ -685,9 +835,11 @@ export function StockManagerContent({ view }: { view: StockView }) {
     );
   };
 
-  const filteredProductsForSales = products.filter((product) =>
-    matchesProductAndCategory(product, normalizedSalesSearch),
-  );
+  const filteredProductsForSales = skipInventoryWork
+    ? []
+    : products.filter((product) =>
+        matchesProductAndCategory(product, normalizedSalesSearch),
+      );
 
   // Helper function to get category name from product
   const getCategoryNameForProduct = (product: Product) =>
@@ -746,6 +898,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
   };
 
   const filteredProductsForSalePicker = useMemo(() => {
+    if (view === "wms") return [];
     const baseProducts = saleProductSearch.trim()
       ? products
       : filteredProductsForSales;
@@ -779,34 +932,15 @@ export function StockManagerContent({ view }: { view: StockView }) {
       .slice(0, 50);
 
     return sorted;
-  }, [products, filteredProductsForSales, saleProductSearch, categoryNameById]);
+  }, [products, filteredProductsForSales, saleProductSearch, categoryNameById, view]);
 
   const shouldShowSaleProductOptions =
     saleProductSearch.trim().length > 0 && saleProductOptionsOpen;
 
-  const filteredSales = sales.filter((sale) => {
-    if (!normalizedSalesSearch) return true;
-    const productName = (sale.product?.name || "").toLowerCase();
-    const productCategory =
-      (sale.product as any)?.categoryDetails?.name?.toLowerCase?.() ||
-      categoryNameById
-        .get((sale.product as any)?.category || "")
-        ?.toLowerCase() ||
-      "";
-    return (
-      productName.includes(normalizedSalesSearch) ||
-      productCategory.includes(normalizedSalesSearch)
-    );
-  });
+  const filteredSales = skipInventoryWork ? [] : sales;
   const salesPageSize = 10;
-  const salesTotalPages = Math.max(
-    1,
-    Math.ceil(filteredSales.length / salesPageSize),
-  );
-  const salesPageRows = filteredSales.slice(
-    (salesPage - 1) * salesPageSize,
-    salesPage * salesPageSize,
-  );
+  const salesTotalPages = Math.max(1, salesMeta.totalPages || 1);
+  const salesPageRows = skipInventoryWork ? [] : sales;
 
   useEffect(() => {
     setSalesPage(1);
@@ -816,7 +950,9 @@ export function StockManagerContent({ view }: { view: StockView }) {
     setSalesPage((current) => Math.min(current, salesTotalPages));
   }, [salesTotalPages]);
 
-  const filteredProductsForInventory = products.filter((product) => {
+  const filteredProductsForInventory = skipInventoryWork
+    ? []
+    : products.filter((product) => {
     if (!matchesProductAndCategory(product, normalizedInventorySearch))
       return false;
     if (inventoryBranchFilter === "all") return true;
@@ -829,8 +965,9 @@ export function StockManagerContent({ view }: { view: StockView }) {
   const filteredOutOfStockProducts = filteredProductsForInventory.filter(
     (product) => getDisplayedBranchStock(product._id) <= 0,
   );
-  const inventoryScopedProducts =
-    inventoryBranchFilter === "all"
+  const inventoryScopedProducts = skipInventoryWork
+    ? []
+    : inventoryBranchFilter === "all"
       ? products
       : products.filter((product) => getDisplayedBranchStock(product._id) > 0);
   const inventoryScopedUnits = inventoryScopedProducts.reduce(
@@ -841,7 +978,9 @@ export function StockManagerContent({ view }: { view: StockView }) {
     (product) =>
       getDisplayedBranchStock(product._id) <= product.minAlertQuantity,
   ).length;
-  const filteredEntries = entries.filter((entry) => {
+  const filteredEntries = skipInventoryWork
+    ? []
+    : entries.filter((entry) => {
     const matchesBranchFilter =
       inventoryBranchFilter === "all" ||
       (inventoryBranchFilter === "none"
@@ -882,7 +1021,9 @@ export function StockManagerContent({ view }: { view: StockView }) {
         }, 0) / products.length
       : 0;
 
-  const topStockValueProducts = products
+  const topStockValueProducts = skipInventoryWork
+    ? []
+    : products
     .map((product) => ({
       ...product,
       stockValue:
@@ -893,6 +1034,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
     .slice(0, 8);
 
   const salesByProduct = useMemo(() => {
+    if (view === "wms") return [];
     const map = new Map<
       string,
       { productName: string; quantitySold: number; salesValue: number }
@@ -913,24 +1055,26 @@ export function StockManagerContent({ view }: { view: StockView }) {
     return Array.from(map.entries())
       .map(([productId, data]) => ({ productId, ...data }))
       .sort((a, b) => b.quantitySold - a.quantitySold);
-  }, [sales]);
+  }, [sales, view]);
 
   const selectedAnalyticsProduct = useMemo(
     () =>
-      products.find((product) => product._id === selectedAnalyticsProductId) ||
-      null,
-    [products, selectedAnalyticsProductId],
+      view === "wms"
+        ? null
+        : products.find((product) => product._id === selectedAnalyticsProductId) ||
+          null,
+    [products, selectedAnalyticsProductId, view],
   );
 
   const selectedProductSales = useMemo(() => {
-    if (!selectedAnalyticsProductId) return [];
+    if (view === "wms" || !selectedAnalyticsProductId) return [];
     return sales.filter(
       (sale) => String(sale.product?._id || "") === selectedAnalyticsProductId,
     );
-  }, [sales, selectedAnalyticsProductId]);
+  }, [sales, selectedAnalyticsProductId, view]);
 
   const selectedProductSalesInRange = useMemo(() => {
-    if (!selectedProductSales.length) return [];
+    if (view === "wms" || !selectedProductSales.length) return [];
 
     const start = analyticsDateStart
       ? new Date(`${analyticsDateStart}T00:00:00.000`)
@@ -945,9 +1089,45 @@ export function StockManagerContent({ view }: { view: StockView }) {
       if (end && saleDate > end) return false;
       return true;
     });
-  }, [analyticsDateEnd, analyticsDateStart, selectedProductSales]);
+  }, [analyticsDateEnd, analyticsDateStart, selectedProductSales, view]);
 
   const selectedProductAnalytics = useMemo(() => {
+    if (view === "wms") {
+      return {
+        totalQuantitySold: 0,
+        totalRevenueGenerated: 0,
+        totalCostBasis: 0,
+        grossProfit: 0,
+        grossMarginPercent: 0,
+        averageSoldPrice: 0,
+        lowestSoldPrice: 0,
+        highestSoldPrice: 0,
+        revenueShare: 0,
+        quantityShare: 0,
+        revenueRank: null as number | null,
+        quantityRank: null as number | null,
+        topClients: [] as Array<{
+          name: string;
+          number: string;
+          location: string;
+          units: number;
+          revenue: number;
+          visits: number;
+        }>,
+        priceBreakdown: [] as Array<{
+          price: number;
+          units: number;
+          revenue: number;
+          salesCount: number;
+        }>,
+        comparisonRows: [] as Array<{
+          name: string;
+          revenue: number;
+          quantity: number;
+          isSelected: boolean;
+        }>,
+      };
+    }
     const allSalesTotalQty = sales.reduce(
       (sum, sale) => sum + Number(sale.quantitySold || 0),
       0,
@@ -1109,18 +1289,21 @@ export function StockManagerContent({ view }: { view: StockView }) {
     salesByProduct,
     totalSalesValue,
     selectedAnalyticsProduct,
+    view,
   ]);
 
   const selectedProductHistory = useMemo(() => {
+    if (view === "wms") return [];
     return [...selectedProductSalesInRange]
       .sort(
         (a, b) =>
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
       )
       .slice(0, 12);
-  }, [selectedProductSalesInRange]);
+  }, [selectedProductSalesInRange, view]);
 
   const selectedProductTrendData = useMemo(() => {
+    if (view === "wms") return [];
     const monthlyMap = new Map<
       string,
       { month: string; units: number; revenue: number; profit: number }
@@ -1159,9 +1342,10 @@ export function StockManagerContent({ view }: { view: StockView }) {
         revenue: Number(value.revenue.toFixed(2)),
         profit: Number(value.profit.toFixed(2)),
       }));
-  }, [selectedAnalyticsProduct?.startingPrice, selectedProductSalesInRange]);
+  }, [selectedAnalyticsProduct?.startingPrice, selectedProductSalesInRange, view]);
 
   const projectionRows = useMemo(() => {
+    if (view === "wms") return [];
     const now = new Date();
     const windowStart = new Date(now);
     windowStart.setDate(windowStart.getDate() - 30);
@@ -1202,9 +1386,49 @@ export function StockManagerContent({ view }: { view: StockView }) {
       })
       .sort((a, b) => a.projectedAfter30 - b.projectedAfter30)
       .slice(0, 10);
-  }, [products, sales]);
+  }, [products, sales, view]);
 
   const outsourcedStats = useMemo(() => {
+    if (view === "wms") {
+      return {
+        outsourcedStockEntriesCount: 0,
+        outsourcedUnitsAdded: 0,
+        outsourcedSuppliersCount: 0,
+        outsourcedProductsCount: 0,
+        quotationsWithOutsourced: 0,
+        outsourcedQuotationItemsCount: 0,
+        outsourcedInvoiceItemsCount: 0,
+        outsourcedValue: 0,
+        outsourcedSalesValue: 0,
+        outsourcedSalesUnits: 0,
+        contributionToTotalSalesPercent: 0,
+        leadingOutsourcedProduct: null as {
+          productId: string;
+          name: string;
+          quantitySold: number;
+          salesValue: number;
+        } | null,
+        importRecommendations: [] as Array<{
+          productId: string;
+          name: string;
+          sold30: number;
+          currentStock: number;
+          projectedAfter30: number;
+          daysOfCover: number | null;
+          reason: string;
+        }>,
+        supplierBreakdown: [] as Array<{
+          company: string;
+          entries: number;
+          quantity: number;
+        }>,
+        topOutsourcedProducts: [] as Array<{
+          name: string;
+          quantity: number;
+          value: number;
+        }>,
+      };
+    }
     const productMeta = new Map(
       products.map((product) => [
         product._id,
@@ -1423,7 +1647,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
         .slice(0, 8),
       topOutsourcedProducts,
     };
-  }, [entries, invoices, products, quotations, sales, totalSalesValue]);
+  }, [entries, invoices, products, quotations, sales, totalSalesValue, view]);
 
   const normalizedHistorySearch = historySearch.trim().toLowerCase();
   const filteredHistoryEntries = filteredEntries.filter((entry) => {
@@ -1465,6 +1689,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
     );
   });
   const sortedHistoryEntries = useMemo(() => {
+    if (view === "wms") return [];
     return [...filteredHistoryEntries].sort((a, b) => {
       const aDate = new Date(a.entryDate || a.createdAt).getTime();
       const bDate = new Date(b.entryDate || b.createdAt).getTime();
@@ -1498,8 +1723,9 @@ export function StockManagerContent({ view }: { view: StockView }) {
           return bDate - aDate;
       }
     });
-  }, [filteredHistoryEntries, historySort, productNameById]);
+  }, [filteredHistoryEntries, historySort, productNameById, view]);
   const sortedHistorySales = useMemo(() => {
+    if (view === "wms") return [];
     return [...filteredHistorySales].sort((a, b) => {
       const aDate = new Date(a.createdAt).getTime();
       const bDate = new Date(b.createdAt).getTime();
@@ -1533,23 +1759,21 @@ export function StockManagerContent({ view }: { view: StockView }) {
           return bDate - aDate;
       }
     });
-  }, [filteredHistorySales, historySort]);
+  }, [filteredHistorySales, historySort, view]);
   const historyPageSize = 10;
   const historyTotalPages = Math.max(
     1,
-    Math.ceil(
-      Math.max(sortedHistoryEntries.length, sortedHistorySales.length) /
-        historyPageSize,
-    ),
+    entriesMeta.totalPages || 1,
+    salesMeta.totalPages || 1,
   );
   const historyEntriesPage = useMemo(() => {
-    const start = (historyPage - 1) * historyPageSize;
-    return sortedHistoryEntries.slice(start, start + historyPageSize);
-  }, [historyPage, sortedHistoryEntries]);
+    if (view === "wms") return [];
+    return sortedHistoryEntries;
+  }, [sortedHistoryEntries, view]);
   const historySalesPage = useMemo(() => {
-    const start = (historyPage - 1) * historyPageSize;
-    return sortedHistorySales.slice(start, start + historyPageSize);
-  }, [historyPage, sortedHistorySales]);
+    if (view === "wms") return [];
+    return sortedHistorySales;
+  }, [sortedHistorySales, view]);
   const normalizedOutsourcedSearch = outsourcedSearch.trim().toLowerCase();
   const filteredOutsourcedProducts =
     outsourcedStats.topOutsourcedProducts.filter((product) => {
@@ -1573,6 +1797,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
     },
   );
   const sortedOutsourcedProducts = useMemo(() => {
+    if (view === "wms") return [];
     return [...filteredOutsourcedProducts].sort((a, b) => {
       switch (outsourcedSort) {
         case "value-asc":
@@ -1590,7 +1815,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
           return b.value - a.value;
       }
     });
-  }, [filteredOutsourcedProducts, outsourcedSort]);
+  }, [filteredOutsourcedProducts, outsourcedSort, view]);
   const outsourcedPageSize = 8;
   const outsourcedTotalPages = Math.max(
     1,
@@ -1603,20 +1828,23 @@ export function StockManagerContent({ view }: { view: StockView }) {
     ),
   );
   const outsourcedProductsPage = useMemo(() => {
+    if (view === "wms") return [];
     const start = (outsourcedPage - 1) * outsourcedPageSize;
     return sortedOutsourcedProducts.slice(start, start + outsourcedPageSize);
-  }, [outsourcedPage, sortedOutsourcedProducts]);
+  }, [outsourcedPage, sortedOutsourcedProducts, view]);
   const outsourcedRecommendationsPage = useMemo(() => {
+    if (view === "wms") return [];
     const start = (outsourcedPage - 1) * outsourcedPageSize;
     return filteredOutsourcedRecommendations.slice(
       start,
       start + outsourcedPageSize,
     );
-  }, [filteredOutsourcedRecommendations, outsourcedPage]);
+  }, [filteredOutsourcedRecommendations, outsourcedPage, view]);
   const outsourcedSuppliersPage = useMemo(() => {
+    if (view === "wms") return [];
     const start = (outsourcedPage - 1) * outsourcedPageSize;
     return filteredOutsourcedSuppliers.slice(start, start + outsourcedPageSize);
-  }, [filteredOutsourcedSuppliers, outsourcedPage]);
+  }, [filteredOutsourcedSuppliers, outsourcedPage, view]);
 
   const escapeCsv = (value: string | number | null | undefined) => {
     const stringValue = String(value ?? "");
@@ -2350,19 +2578,9 @@ export function StockManagerContent({ view }: { view: StockView }) {
         }
       }
 
-      const invoicesRes = await fetch(`${API_URL}/api/stock/invoices`, {
-        headers,
+      const invoicesData = await stockApi.getInvoices(1, 20, {
+        q: sale.buyerName || sale.buyerNumber || undefined,
       });
-      if (!invoicesRes.ok) {
-        toast({
-          title: "Error",
-          description: "Failed to fetch invoices",
-          variant: "destructive",
-        });
-        return;
-      }
-
-      const invoicesData = await invoicesRes.json();
       const allInvoices: Invoice[] = invoicesData.data || [];
 
       const clientName = sale.isWalkInClient
@@ -2407,7 +2625,12 @@ export function StockManagerContent({ view }: { view: StockView }) {
   };
 
   if (loading) {
-    return <PageLoadingSkeleton title="Loading inventory manager" rows={8} />;
+    return (
+      <PageLoadingSkeleton
+        title={view === "wms" ? "Loading warehouse" : "Loading inventory manager"}
+        rows={view === "wms" ? 4 : 8}
+      />
+    );
   }
 
   return (
@@ -3447,10 +3670,10 @@ export function StockManagerContent({ view }: { view: StockView }) {
                     Total Sales
                   </div>
                   <div className="mt-1 text-xl font-semibold">
-                    {sales.length}
+                    {salesMeta.total}
                   </div>
                   <div className="mt-1 text-xs text-muted-foreground">
-                    {filteredSales.length} filtered
+                    {salesPageRows.length} on this page
                   </div>
                 </CardContent>
               </Card>
@@ -4047,7 +4270,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
                 <div>
                   <CardTitle className="text-base">Sales History</CardTitle>
                   <p className="text-sm text-muted-foreground">
-                    Showing {filteredSales.length} of {sales.length} sales
+                    Showing {salesPageRows.length} of {salesMeta.total} sales
                   </p>
                 </div>
               </div>
@@ -4169,15 +4392,15 @@ export function StockManagerContent({ view }: { view: StockView }) {
                       </tbody>
                     </table>
                   </div>
-                  {filteredSales.length > salesPageSize && (
+                  {salesMeta.total > salesPageSize && (
                     <div className="flex flex-col gap-3 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
                       <div className="text-sm text-muted-foreground">
                         Showing {(salesPage - 1) * salesPageSize + 1}–
                         {Math.min(
                           salesPage * salesPageSize,
-                          filteredSales.length,
+                          salesMeta.total,
                         )}{" "}
-                        of {filteredSales.length}
+                        of {salesMeta.total}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <Button
@@ -4616,15 +4839,6 @@ export function StockManagerContent({ view }: { view: StockView }) {
             </DialogContent>
           </Dialog>
         </>
-      )}
-
-      {view === "wms" && (
-        <WarehouseManagement
-          branches={branches}
-          products={products}
-          warehouseLocations={warehouseLocations}
-          onRefreshLocations={() => fetchAll({ silent: true })}
-        />
       )}
 
       {view === "analytics" && (
@@ -5849,7 +6063,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
                     Entries
                   </div>
                   <div className="mt-1 text-xl font-semibold">
-                    {filteredHistoryEntries.length}
+                    {entriesMeta.total}
                   </div>
                 </CardContent>
               </Card>
@@ -5859,7 +6073,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
                     Sales
                   </div>
                   <div className="mt-1 text-xl font-semibold">
-                    {filteredHistorySales.length}
+                    {salesMeta.total}
                   </div>
                 </CardContent>
               </Card>
@@ -6147,16 +6361,9 @@ export function StockManagerContent({ view }: { view: StockView }) {
                 Showing {(historyPage - 1) * historyPageSize + 1}–
                 {Math.min(
                   historyPage * historyPageSize,
-                  Math.max(
-                    sortedHistoryEntries.length,
-                    sortedHistorySales.length,
-                  ),
+                  Math.max(entriesMeta.total, salesMeta.total),
                 )}{" "}
-                of{" "}
-                {Math.max(
-                  sortedHistoryEntries.length,
-                  sortedHistorySales.length,
-                )}
+                of {Math.max(entriesMeta.total, salesMeta.total)}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button

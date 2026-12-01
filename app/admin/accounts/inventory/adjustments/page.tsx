@@ -12,7 +12,7 @@ export default function StockAdjustmentsPage() {
   const [form, setForm] = useState({ productId: "", quantity: 0, reason: "" })
 
   useEffect(() => {
-    stockApi.getProducts?.().then((res: any) => setProducts(res.data || res || [])).catch(() => {
+    stockApi.getProducts({ lite: true, limit: 50 }).then((res: any) => setProducts(res.data || res || [])).catch(() => {
       glApi.getAccounts()
     })
   }, [])

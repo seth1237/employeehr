@@ -78,7 +78,7 @@ export function OnTheGoHub() {
       try {
         const [quoteRes, invoiceRes] = await Promise.all([
           stockApi.getQuotations(1, 6),
-          stockApi.getInvoices(),
+          stockApi.getInvoices(1, 6),
         ])
         if (cancelled) return
         const quoteList = Array.isArray(quoteRes?.data)

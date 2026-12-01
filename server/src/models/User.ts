@@ -67,6 +67,18 @@ const userSchema = new Schema<IUser>(
     },
     lastLoginAt: { type: Date },
     lastActiveAt: { type: Date },
+    engineerNotify: {
+      mode: { type: String, enum: ["all", "selective", "off"], default: "all" },
+      types: {
+        assignedDuty: { type: Boolean, default: true },
+        scheduledReminder: { type: Boolean, default: true },
+        leaveApproval: { type: Boolean, default: true },
+        ticketAssigned: { type: Boolean, default: true },
+        jobUpdates: { type: Boolean, default: true },
+        expenseUpdates: { type: Boolean, default: true },
+        toolUpdates: { type: Boolean, default: true },
+      },
+    },
   },
   { timestamps: true },
 )

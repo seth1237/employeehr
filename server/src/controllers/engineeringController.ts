@@ -27,6 +27,11 @@ import {
   isTechnicalServiceLead,
   technicalServiceRoleQuery,
 } from "../lib/engineer-roles";
+import {
+  ENGINEER_NOTIFY_TYPES,
+  normalizeEngineerNotifyPrefs,
+  notifyTechnicalService,
+} from "../lib/engineer-notify";
 
 function startOfDay(value = new Date()) {
   const date = new Date(value);
@@ -347,8 +352,18 @@ async function enrichWorkOrders(orgId: string, services: any[]) {
 
   return services.map((row) => {
     const machine = machineMap.get(String(row.machineId)) || null;
+    const costLines = Array.isArray(row.costLines)
+      ? row.costLines.map((line: any) => ({
+          purpose: String(line?.purpose || "").trim(),
+          amount: Number(line?.amount ?? line?.price ?? line?.cost ?? 0) || 0,
+        }))
+      : [];
+    const cost = Number(row.cost ?? 0) || costLines.reduce((sum: number, line: any) => sum + Number(line.amount || 0), 0);
     return {
       ...row,
+      _id: String(row._id || ""),
+      cost,
+      costLines,
       status: deriveWorkOrderStatus(row),
       machine: machine
         ? {
@@ -552,8 +567,15 @@ export class EngineeringController {
         query.scheduledDate = { ...(query.scheduledDate || {}), $lte: to };
       }
 
+      const compact = String(req.query.compact || "") === "1";
+      const workOrderQuery = MachineService.find(query).sort({ scheduledDate: 1, createdAt: -1 });
+      if (compact) {
+        workOrderQuery.select(
+          "woNumber type serviceType status notes cost costLines machineId technicianId technician scheduledDate completedDate createdAt",
+        );
+      }
       const [rows, me] = await Promise.all([
-        MachineService.find(query).sort({ scheduledDate: 1, createdAt: -1 }).lean(),
+        workOrderQuery.lean(),
         userId
           ? User.findById(userId).select("firstName lastName email").lean()
           : Promise.resolve(null),
@@ -691,6 +713,25 @@ export class EngineeringController {
       });
 
       const [enriched] = await enrichWorkOrders(org_id, [created.toObject()]);
+      if (technicianId && technicianId !== userId) {
+        const facility = String(machine.client?.name || "").trim()
+        void notifyTechnicalService({
+          org_id,
+          type: "assignedDuty",
+          actorId: userId,
+          userIds: [technicianId],
+          title: "Assigned duty",
+          message: [
+            `${enriched.woNumber || "A work order"} was assigned to you`,
+            enriched.serviceType ? `· ${enriched.serviceType}` : "",
+            facility ? `at ${facility}` : "",
+          ]
+            .filter(Boolean)
+            .join(" "),
+          related_entity_type: "work_order",
+          related_entity_id: String(created._id),
+        }).catch(() => undefined)
+      }
       return res.status(201).json({ success: true, data: enriched });
     } catch (error: any) {
       return res.status(500).json({
@@ -744,9 +785,11 @@ export class EngineeringController {
           if (flag !== undefined) update.machineOkay = flag;
         } else if (key === "costLines") {
           const lines = normalizeCostLines(req.body[key]);
-          update.costLines = lines;
-          if (req.body.cost === undefined) {
-            update.cost = lines.reduce((sum, line) => sum + line.amount, 0);
+          if (lines.length) {
+            update.costLines = lines;
+            if (req.body.cost === undefined) {
+              update.cost = lines.reduce((sum, line) => sum + line.amount, 0);
+            }
           }
         } else {
           update[key] = req.body[key];
@@ -799,6 +842,31 @@ export class EngineeringController {
         );
       }
       const [enriched] = await enrichWorkOrders(org_id, [numbered]);
+      const prevTech = String(existing.technicianId || "")
+      const nextTech = String(enriched.technicianId || "")
+      if (nextTech && nextTech !== prevTech) {
+        void notifyTechnicalService({
+          org_id,
+          type: "assignedDuty",
+          actorId: String(req.user?.userId || ""),
+          userIds: [nextTech],
+          title: "Assigned duty",
+          message: `${enriched.woNumber || "A work order"} was assigned to you${enriched.serviceType ? ` · ${enriched.serviceType}` : ""}`,
+          related_entity_type: "work_order",
+          related_entity_id: String(enriched._id),
+        }).catch(() => undefined)
+      } else if (String(enriched.status || "") === "in_progress" && String(existing.status || "") !== "in_progress") {
+        void notifyTechnicalService({
+          org_id,
+          type: "jobUpdates",
+          actorId: String(req.user?.userId || ""),
+          userIds: [],
+          title: "Job started",
+          message: `${enriched.woNumber || "A job"} is now in progress${enriched.serviceType ? ` · ${enriched.serviceType}` : ""}`,
+          related_entity_type: "work_order",
+          related_entity_id: String(enriched._id),
+        }).catch(() => undefined)
+      }
       return res.status(200).json({ success: true, data: enriched });
     } catch (error: any) {
       return res.status(500).json({
@@ -926,10 +994,10 @@ export class EngineeringController {
       wo.status = "completed";
       if (body.notes != null) wo.notes = String(body.notes);
       const costLines = body.costLines !== undefined ? normalizeCostLines(body.costLines) : undefined;
-      if (costLines) {
+      if (costLines && costLines.length) {
         wo.costLines = costLines as any;
         wo.cost = costLines.reduce((sum, line) => sum + line.amount, 0);
-      } else if (body.cost != null && body.cost !== "") {
+      } else if (body.cost != null && body.cost !== "" && Number(body.cost) > 0) {
         wo.cost = Number(body.cost || 0);
       }
       if (!isInstallationWorkOrder(wo) && body.downtimeMinutes != null && body.downtimeMinutes !== "") {
@@ -944,6 +1012,16 @@ export class EngineeringController {
 
       const numbered = await ensureWoNumber(org_id, wo.toObject());
       const [enriched] = await enrichWorkOrders(org_id, [numbered]);
+      void notifyTechnicalService({
+        org_id,
+        type: "jobUpdates",
+        actorId: userId,
+        userIds: [],
+        title: "Job completed",
+        message: `${enriched.woNumber || "A job"} was completed${enriched.serviceType ? ` · ${enriched.serviceType}` : ""}`,
+        related_entity_type: "work_order",
+        related_entity_id: String(enriched._id),
+      }).catch(() => undefined)
       return res.status(200).json({ success: true, data: enriched });
     } catch (error: any) {
       return res.status(500).json({
@@ -1068,6 +1146,16 @@ export class EngineeringController {
       await ticket.save();
 
       const [enriched] = await enrichWorkOrders(org_id, [created.toObject()]);
+      void notifyTechnicalService({
+        org_id,
+        type: "assignedDuty",
+        actorId: userId,
+        userIds: [technicianId],
+        title: "Assigned duty",
+        message: `${enriched.woNumber || "A work order"} was assigned to you · ${ticket.title || "Service request"}`,
+        related_entity_type: "work_order",
+        related_entity_id: String(created._id),
+      }).catch(() => undefined)
       return res.status(201).json({ success: true, data: enriched });
     } catch (error: any) {
       return res.status(500).json({
@@ -1946,6 +2034,16 @@ export class EngineeringController {
         neededBy: body.neededBy ? new Date(body.neededBy) : undefined,
         status: "pending",
       });
+      void notifyTechnicalService({
+        org_id,
+        type: "toolUpdates",
+        actorId: userId,
+        userIds: [],
+        title: "Tool request",
+        message: `${data.requesterName} requested ${itemName} (${quantity})`,
+        related_entity_type: "tool_request",
+        related_entity_id: String(data._id),
+      }).catch(() => undefined)
       return res.status(201).json({ success: true, data });
     } catch (error: any) {
       return res.status(500).json({ success: false, message: error.message || "Failed to request tool" });
@@ -1982,6 +2080,18 @@ export class EngineeringController {
       ).lean();
       if (!updated) {
         return res.status(404).json({ success: false, message: "Request not found" });
+      }
+      if (updated.requesterId) {
+        void notifyTechnicalService({
+          org_id,
+          type: "toolUpdates",
+          actorId: userId,
+          userIds: [String(updated.requesterId)],
+          title: `Tool request ${status}`,
+          message: `${updated.itemName} was ${status}${updated.adminComment ? ` · ${updated.adminComment}` : ""}`,
+          related_entity_type: "tool_request",
+          related_entity_id: String(updated._id),
+        }).catch(() => undefined)
       }
       return res.status(200).json({ success: true, data: updated });
     } catch (error: any) {
@@ -2087,6 +2197,68 @@ export class EngineeringController {
       return res.status(500).json({
         success: false,
         message: error.message || "Failed to delete activity",
+      });
+    }
+  }
+
+  static async getNotificationSettings(req: AuthenticatedRequest, res: Response) {
+    try {
+      const org_id = req.user?.org_id;
+      const userId = String(req.user?.userId || "");
+      if (!org_id || !userId) {
+        return res.status(401).json({ success: false, message: "Unauthorized" });
+      }
+      const me = await User.findById(userId).select("engineerNotify role email").lean();
+      if (!me) {
+        return res.status(404).json({ success: false, message: "User not found" });
+      }
+      return res.status(200).json({
+        success: true,
+        data: {
+          prefs: normalizeEngineerNotifyPrefs((me as any).engineerNotify),
+          types: ENGINEER_NOTIFY_TYPES,
+          leadAlwaysEmailed: isTechnicalServiceLead(me.role),
+          email: me.email || "",
+        },
+      });
+    } catch (error: any) {
+      return res.status(500).json({
+        success: false,
+        message: error.message || "Failed to load settings",
+      });
+    }
+  }
+
+  static async saveNotificationSettings(req: AuthenticatedRequest, res: Response) {
+    try {
+      const org_id = req.user?.org_id;
+      const userId = String(req.user?.userId || "");
+      if (!org_id || !userId) {
+        return res.status(401).json({ success: false, message: "Unauthorized" });
+      }
+      const prefs = normalizeEngineerNotifyPrefs(req.body);
+      const updated = await User.findOneAndUpdate(
+        { _id: userId, org_id },
+        { $set: { engineerNotify: prefs } },
+        { new: true },
+      )
+        .select("engineerNotify role email")
+        .lean();
+      if (!updated) {
+        return res.status(404).json({ success: false, message: "User not found" });
+      }
+      return res.status(200).json({
+        success: true,
+        data: {
+          prefs: normalizeEngineerNotifyPrefs((updated as any).engineerNotify),
+          leadAlwaysEmailed: isTechnicalServiceLead(updated.role),
+          email: updated.email || "",
+        },
+      });
+    } catch (error: any) {
+      return res.status(500).json({
+        success: false,
+        message: error.message || "Failed to save settings",
       });
     }
   }

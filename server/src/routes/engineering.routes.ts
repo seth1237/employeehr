@@ -18,6 +18,8 @@ function optionalJobCardPhoto(req: any, res: any, next: any) {
 router.use(authMiddleware, orgMiddleware, tenantIsolation);
 
 router.get("/dashboard", EngineeringController.dashboard);
+router.get("/settings", EngineeringController.getNotificationSettings);
+router.put("/settings", EngineeringController.saveNotificationSettings);
 router.get("/work-orders", EngineeringController.listWorkOrders);
 router.post("/work-orders", EngineeringController.createWorkOrder);
 router.get("/work-orders/:id", EngineeringController.getWorkOrder);

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import API_URL from "@/lib/apiBase";
@@ -213,8 +213,24 @@ function InvoicesPageInner() {
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<SortOption>("date-desc");
   const [page, setPage] = useState(1);
-
   const pageSize = 10;
+  const [invoicesMeta, setInvoicesMeta] = useState({
+    page: 1,
+    limit: 10,
+    total: 0,
+    totalPages: 1,
+    hasMore: false,
+    summary: {
+      total: 0,
+      amount: 0,
+      paid: 0,
+      issued: 0,
+      draft: 0,
+      pending: 0,
+      cancelled: 0,
+    },
+  });
+  const invoicesReady = useRef(false);
 
   // Export Modal State
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -262,14 +278,32 @@ function InvoicesPageInner() {
   const loadData = async (opts?: { silent?: boolean }) => {
     const silent = startDataLoad(opts, setLoading, setRefreshing);
     try {
-      const invoicesResponse = await fetch(`${API_URL}/api/stock/invoices`, {
-        headers,
+      const invoicesData = await stockApi.getInvoices(page, pageSize, {
+        q: search.trim() || undefined,
+        sort: sortBy,
       });
-      const invoicesData = await invoicesResponse.json();
-      if (!invoicesResponse.ok) {
+      if (!invoicesData?.success && invoicesData?.message) {
         throw new Error(invoicesData.message || "Failed to load invoices");
       }
       setInvoices(invoicesData.data || []);
+      const meta = invoicesData.meta || {};
+      setInvoicesMeta({
+        page: Number(meta.page || page),
+        limit: Number(meta.limit || pageSize),
+        total: Number(meta.total || 0),
+        totalPages: Math.max(1, Number(meta.totalPages || 1)),
+        hasMore: Boolean(meta.hasMore),
+        summary: {
+          total: Number(meta.summary?.total ?? meta.total ?? 0),
+          amount: Number(meta.summary?.amount || 0),
+          paid: Number(meta.summary?.paid || 0),
+          issued: Number(meta.summary?.issued || 0),
+          draft: Number(meta.summary?.draft || 0),
+          pending: Number(meta.summary?.pending || 0),
+          cancelled: Number(meta.summary?.cancelled || 0),
+        },
+      });
+      invoicesReady.current = true;
 
       const [brandingResult, invoiceSettingsResult, usersResult] =
         await Promise.allSettled([
@@ -614,6 +648,11 @@ function InvoicesPageInner() {
     loadData();
   }, []);
 
+  useEffect(() => {
+    if (!invoicesReady.current) return;
+    void loadData({ silent: true });
+  }, [page, search, sortBy]);
+
   const userNameById = useMemo(() => {
     return new Map(
       dispatchUsers.map((user) => {
@@ -644,85 +683,7 @@ function InvoicesPageInner() {
     return map;
   }, [invoices]);
 
-  const filteredInvoices = invoices.filter((invoice) => {
-    const query = search.trim().toLowerCase();
-    if (!query) return true;
-    return (
-      invoice.invoiceNumber.toLowerCase().includes(query) ||
-      invoice.deliveryNoteNumber.toLowerCase().includes(query) ||
-      (invoice.quotationNumber || "").toLowerCase().includes(query) ||
-      invoice.client.name.toLowerCase().includes(query) ||
-      invoice.client.number.toLowerCase().includes(query) ||
-      invoice.client.location.toLowerCase().includes(query)
-    );
-  });
-
-  const sortedInvoices = useMemo(() => {
-    const sellerNameFor = (invoice: Invoice) =>
-      userNameById.get(invoice.createdBy) || "System User";
-
-    return [...filteredInvoices].sort((a, b) => {
-      const aPending = a.status === "pending_approval" ? 1 : 0;
-      const bPending = b.status === "pending_approval" ? 1 : 0;
-      if (aPending !== bPending) return bPending - aPending;
-      const aDate = new Date(a.createdAt).getTime();
-      const bDate = new Date(b.createdAt).getTime();
-      const aClient = a.client.name.toLowerCase();
-      const bClient = b.client.name.toLowerCase();
-      const aSeller = sellerNameFor(a).toLowerCase();
-      const bSeller = sellerNameFor(b).toLowerCase();
-      const aAmount = Number(a.subTotal || 0);
-      const bAmount = Number(b.subTotal || 0);
-      const aInvoice = a.invoiceNumber.toLowerCase();
-      const bInvoice = b.invoiceNumber.toLowerCase();
-
-      switch (sortBy) {
-        case "date-asc":
-          return aDate - bDate;
-        case "client-asc":
-          return aClient.localeCompare(bClient);
-        case "client-desc":
-          return bClient.localeCompare(aClient);
-        case "seller-asc":
-          return aSeller.localeCompare(bSeller);
-        case "seller-desc":
-          return bSeller.localeCompare(aSeller);
-        case "paid-first": {
-          const aPaid = a.status === "paid" ? 1 : 0;
-          const bPaid = b.status === "paid" ? 1 : 0;
-          if (aPaid !== bPaid) return bPaid - aPaid;
-          return bDate - aDate;
-        }
-        case "amount-desc":
-          return bAmount - aAmount;
-        case "amount-asc":
-          return aAmount - bAmount;
-        case "invoice-asc":
-          return aInvoice.localeCompare(bInvoice);
-        case "invoice-desc":
-          return bInvoice.localeCompare(aInvoice);
-        case "date-desc":
-        default:
-          return bDate - aDate;
-      }
-    });
-  }, [filteredInvoices, sortBy, userNameById]);
-
-  const totals = useMemo(() => {
-    return invoices.reduce(
-      (acc, invoice) => {
-        acc.total += 1;
-        acc.amount += Number(invoice.subTotal || 0);
-        if (invoice.status === "paid") acc.paid += 1;
-        if (invoice.status === "issued") acc.issued += 1;
-        if (invoice.status === "draft") acc.draft += 1;
-        if (invoice.status === "pending_approval") acc.pending += 1;
-        if (invoice.status === "cancelled") acc.cancelled += 1;
-        return acc;
-      },
-      { total: 0, amount: 0, paid: 0, issued: 0, draft: 0, pending: 0, cancelled: 0 },
-    );
-  }, [invoices]);
+  const totals = invoicesMeta.summary;
 
   const dispatchStats = useMemo(() => {
     return invoices.reduce(
@@ -744,7 +705,7 @@ function InvoicesPageInner() {
     );
   }, [invoices]);
 
-  const totalPages = Math.max(1, Math.ceil(sortedInvoices.length / pageSize));
+  const totalPages = Math.max(1, invoicesMeta.totalPages || 1);
 
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
@@ -754,10 +715,7 @@ function InvoicesPageInner() {
     setPage(Math.min(totalPages, Math.max(1, next)));
   };
 
-  const pagedInvoices = useMemo(() => {
-    const start = (page - 1) * pageSize;
-    return sortedInvoices.slice(start, start + pageSize);
-  }, [page, pageSize, sortedInvoices]);
+  const pagedInvoices = invoices;
 
   const visiblePages = useMemo(() => {
     const count = Math.min(8, totalPages);
@@ -1105,7 +1063,7 @@ function InvoicesPageInner() {
             <div>
               <CardTitle className="text-base">Invoice list</CardTitle>
               <p className="text-sm text-muted-foreground">
-                Showing {sortedInvoices.length} of {invoices.length} invoices
+                Showing {pagedInvoices.length} of {invoicesMeta.total} invoices
               </p>
             </div>
             <p className="text-xs text-muted-foreground">
@@ -1114,23 +1072,25 @@ function InvoicesPageInner() {
           </div>
         </CardHeader>
         <CardContent className="min-w-0 p-0">
-          {sortedInvoices.length === 0 ? (
+          {pagedInvoices.length === 0 ? (
             <EmptyState
               title={
-                invoices.length === 0
+                invoicesMeta.total === 0 && !search.trim()
                   ? "No invoices created yet"
                   : "No invoices match your filters"
               }
               description={
-                invoices.length === 0
+                invoicesMeta.total === 0 && !search.trim()
                   ? "Create your first invoice or convert an existing quotation to start billing."
                   : "Try adjusting your search or sorting options."
               }
               actionLabel={
-                invoices.length === 0 ? "Create quotation" : undefined
+                invoicesMeta.total === 0 && !search.trim()
+                  ? "Create quotation"
+                  : undefined
               }
               actionHref={
-                invoices.length === 0
+                invoicesMeta.total === 0 && !search.trim()
                   ? "/admin/stock/quotations/new"
                   : undefined
               }
@@ -1538,12 +1498,12 @@ function InvoicesPageInner() {
             </StickyActionBar>
             </>
           )}
-          {sortedInvoices.length > 0 && (
+          {invoicesMeta.total > 0 && (
             <div className="flex flex-col gap-3 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="text-sm text-muted-foreground">
                 Showing {(page - 1) * pageSize + 1}–
-                {Math.min(page * pageSize, sortedInvoices.length)} of{" "}
-                {sortedInvoices.length}
+                {Math.min(page * pageSize, invoicesMeta.total)} of{" "}
+                {invoicesMeta.total}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button

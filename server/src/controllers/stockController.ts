@@ -37,6 +37,7 @@ import { Company } from "../models/Company";
 import { Branch } from "../models/Branch";
 import { User } from "../models/User";
 import emailService from "../services/email.service";
+import { notifyTechnicalService } from "../lib/engineer-notify";
 import { personalizeMarketingText } from "../lib/marketing-email";
 import {
   companyBranding,
@@ -75,6 +76,11 @@ import {
   buildQuotationItems,
   summarizeDocumentTotals,
   isOwnDocumentsRole,
+  parseListPagination,
+  paginationMeta,
+  listSearchRegex,
+  applySearchOr,
+  documentListSort,
 } from "./stock/stockShared";
 import { QuotationController } from "./stock/quotationController";
 import { SalesOrderController } from "./salesOrderController";
@@ -1694,73 +1700,47 @@ export class StockController {
           .status(401)
           .json({ success: false, message: "Unauthorized" });
 
-      const [quotations, invoices, sales] = await Promise.all([
-        StockQuotation.find({ org_id }).select("client").lean(),
-        StockInvoice.find({ org_id }).select("client").lean(),
-        StockSale.find({ org_id, isWalkInClient: { $ne: true } })
-          .select("buyerName buyerNumber buyerLocation")
+      const { page, limit } = parseListPagination(req.query, {
+        defaultLimit: 50,
+      });
+      const query: Record<string, unknown> = { org_id };
+      const rx = listSearchRegex(req.query.q);
+      if (rx) {
+        query.$or = [
+          { sourceName: rx },
+          { sourceNumber: rx },
+          { sourceLocation: rx },
+          { legalName: rx },
+          { contactPerson: rx },
+        ];
+      }
+
+      const [profiles, total] = await Promise.all([
+        StockClient.find(query)
+          .select(
+            "sourceName sourceNumber sourceLocation legalName contactPerson email",
+          )
+          .sort({ updatedAt: -1, createdAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
           .lean(),
+        StockClient.countDocuments(query),
       ]);
 
-      const clientMap = new Map<
-        string,
-        {
-          name: string;
-          number: string;
-          location: string;
-          contactPerson?: string;
-        }
-      >();
+      const clients = profiles.map((profile: any) => ({
+        _id: String(profile._id),
+        name: String(profile.sourceName || profile.legalName || "").trim(),
+        number: String(profile.sourceNumber || "").trim(),
+        location: String(profile.sourceLocation || "").trim(),
+        contactPerson: profile.contactPerson,
+        email: profile.email,
+      }));
 
-      for (const quotation of quotations) {
-        const client = (quotation as any).client;
-        if (!client?.name || !client?.number || !client?.location) continue;
-        const key =
-          `${client.name}|${client.number}|${client.location}`.toLowerCase();
-        if (!clientMap.has(key)) {
-          clientMap.set(key, {
-            name: client.name,
-            number: client.number,
-            location: client.location,
-            contactPerson: client.contactPerson,
-          });
-        }
-      }
-
-      for (const invoice of invoices) {
-        const client = (invoice as any).client;
-        if (!client?.name || !client?.number || !client?.location) continue;
-        const key =
-          `${client.name}|${client.number}|${client.location}`.toLowerCase();
-        if (!clientMap.has(key)) {
-          clientMap.set(key, {
-            name: client.name,
-            number: client.number,
-            location: client.location,
-            contactPerson: client.contactPerson,
-          });
-        }
-      }
-
-      for (const sale of sales) {
-        const name = (sale as any).buyerName;
-        const number = (sale as any).buyerNumber;
-        const location = (sale as any).buyerLocation;
-        if (!name || !number || !location) continue;
-        const key = `${name}|${number}|${location}`.toLowerCase();
-        if (!clientMap.has(key)) {
-          clientMap.set(key, {
-            name,
-            number,
-            location,
-            contactPerson: undefined,
-          });
-        }
-      }
-
-      return res
-        .status(200)
-        .json({ success: true, data: Array.from(clientMap.values()) });
+      return res.status(200).json({
+        success: true,
+        data: clients,
+        meta: paginationMeta(page, limit, total),
+      });
     } catch (error: any) {
       return res.status(500).json({
         success: false,
@@ -1777,30 +1757,20 @@ export class StockController {
           .status(401)
           .json({ success: false, message: "Unauthorized" });
 
-      const requestedPage = Number(req.query.page);
-      const requestedLimit = Number(req.query.limit);
-      const paginated =
-        Number.isFinite(requestedPage) || Number.isFinite(requestedLimit);
-      const page = Math.max(
-        1,
-        Number.isFinite(requestedPage) ? requestedPage : 1,
-      );
-      const limit = Math.min(
-        100,
-        Math.max(1, Number.isFinite(requestedLimit) ? requestedLimit : 20),
-      );
+      const { page, limit } = parseListPagination(req.query, {
+        defaultLimit: 20,
+      });
 
-      const profilesQuery = StockClient.find({ org_id })
-        .select(
-          "sourceName sourceNumber sourceLocation legalName contactPerson email contacts groupIds",
-        )
-        .sort({ updatedAt: -1, createdAt: -1 });
-      if (paginated) {
-        profilesQuery.skip((page - 1) * limit).limit(limit);
-      }
       const [profiles, total] = await Promise.all([
-        profilesQuery.lean(),
-        paginated ? StockClient.countDocuments({ org_id }) : Promise.resolve(0),
+        StockClient.find({ org_id })
+          .select(
+            "sourceName sourceNumber sourceLocation legalName contactPerson email contacts groupIds",
+          )
+          .sort({ updatedAt: -1, createdAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        StockClient.countDocuments({ org_id }),
       ]);
 
       const clients = profiles.map((profile: any) => ({
@@ -1822,17 +1792,7 @@ export class StockController {
       return res.status(200).json({
         success: true,
         data: clients,
-        ...(paginated
-          ? {
-              meta: {
-                page,
-                limit,
-                total,
-                totalPages: Math.ceil(total / limit),
-                hasMore: page * limit < total,
-              },
-            }
-          : {}),
+        meta: paginationMeta(page, limit, total),
       });
     } catch (error: any) {
       return res.status(500).json({
@@ -4080,6 +4040,19 @@ export class StockController {
         woId: woId ? String(woId) : undefined,
       });
 
+      if (claim.source === "engineer") {
+        void notifyTechnicalService({
+          org_id,
+          type: "expenseUpdates",
+          actorId: String(actorId),
+          userIds: [],
+          title: "Expense claim submitted",
+          message: `${claim.employeeName} submitted ${claim.claimNumber} · ${claim.purpose} · ${Number(claim.totalAmount || 0).toLocaleString()}`,
+          related_entity_type: "expense_claim",
+          related_entity_id: String(claim._id),
+        }).catch(() => undefined);
+      }
+
       return res.status(201).json({ success: true, data: claim });
     } catch (error: any) {
       return res.status(500).json({
@@ -4112,6 +4085,19 @@ export class StockController {
         claim.rejectionReason = rejectionReason ? String(rejectionReason) : "Rejected";
       }
       await claim.save();
+
+      if (claim.source === "engineer") {
+        void notifyTechnicalService({
+          org_id,
+          type: "expenseUpdates",
+          actorId: String(actorId),
+          userIds: [String(claim.employeeId)],
+          title: `Expense claim ${status}`,
+          message: `${claim.claimNumber} was ${status}${claim.rejectionReason ? ` · ${claim.rejectionReason}` : ""}`,
+          related_entity_type: "expense_claim",
+          related_entity_id: String(claim._id),
+        }).catch(() => undefined);
+      }
 
       if (status === "reimbursed") {
         const alreadyPosted = await StockExpense.findOne({
@@ -7342,14 +7328,44 @@ export class StockController {
       const statusFilter = typeof req.query.status === "string" ? req.query.status.trim() : ""
       if (statusFilter) query.status = statusFilter
 
+      const invoiceSearch = listSearchRegex(req.query.q || req.query.client)
+      if (invoiceSearch) {
+        applySearchOr(query, [
+          { invoiceNumber: invoiceSearch },
+          { deliveryNoteNumber: invoiceSearch },
+          { quotationNumber: invoiceSearch },
+          { "client.name": invoiceSearch },
+          { "client.number": invoiceSearch },
+          { "client.location": invoiceSearch },
+        ])
+      }
+
       if (String(req.query.count) === "1") {
         const count = await StockInvoice.countDocuments(query)
         return res.status(200).json({ success: true, data: { count } })
       }
 
-      const invoices = await StockInvoice.find(query)
-        .sort({ createdAt: -1 })
-        .lean();
+      const { page, limit } = parseListPagination(req.query)
+      const sort = documentListSort(req.query.sort)
+
+      const [invoices, total, statusRows] = await Promise.all([
+        StockInvoice.find(query)
+          .sort(sort)
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        StockInvoice.countDocuments(query),
+        StockInvoice.aggregate([
+          { $match: query },
+          {
+            $group: {
+              _id: "$status",
+              count: { $sum: 1 },
+              amount: { $sum: { $ifNull: ["$subTotal", 0] } },
+            },
+          },
+        ]),
+      ])
 
       const invoiceIds = invoices.map((inv) => String(inv._id));
       const payments = invoiceIds.length
@@ -7383,7 +7399,31 @@ export class StockController {
         };
       });
 
-      return res.status(200).json({ success: true, data });
+      const summary = {
+        total,
+        amount: 0,
+        paid: 0,
+        issued: 0,
+        draft: 0,
+        pending: 0,
+        cancelled: 0,
+      }
+      for (const row of statusRows as Array<{ _id?: string; count?: number; amount?: number }>) {
+        summary.amount += Number(row.amount || 0)
+        const status = String(row._id || "")
+        const count = Number(row.count || 0)
+        if (status === "paid") summary.paid = count
+        else if (status === "issued") summary.issued = count
+        else if (status === "draft") summary.draft = count
+        else if (status === "pending_approval") summary.pending = count
+        else if (status === "cancelled") summary.cancelled = count
+      }
+
+      return res.status(200).json({
+        success: true,
+        data,
+        meta: { ...paginationMeta(page, limit, total), summary },
+      });
     } catch (error: any) {
       return res.status(500).json({
         success: false,
@@ -8724,6 +8764,7 @@ export class StockController {
 
       const categoryFilter = String(req.query.categoryIds || "").trim()
       const warehouseId = String(req.query.warehouseId || "").trim()
+      const searchQuery = String(req.query.q || req.query.search || "").trim()
       const lite =
         req.query.lite === "1" ||
         req.query.lite === "true" ||
@@ -8743,13 +8784,43 @@ export class StockController {
         }
       }
 
-      const productsQuery = StockProduct.find(productQuery).sort({ createdAt: -1 })
+      if (searchQuery) {
+        const escaped = searchQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        const rx = new RegExp(escaped, "i")
+        productQuery.$or = [
+          { name: rx },
+          { sku: rx },
+          { barcode: rx },
+          { manufacturerBarcode: rx },
+        ]
+      }
+
+      const { page, limit } = parseListPagination(req.query, {
+        defaultLimit: 20,
+        maxLimit: 100,
+      })
+      const productsQuery = StockProduct.find(productQuery)
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
       if (lite) {
         productsQuery.select(
           "_id name category startingPrice sellingPrice minAlertQuantity currentQuantity assignedUsers isOutsourced taxable taxRate expiryEnabled expiryDate expiryReminderDays productType isRecurring intervalDays manufacturer description isActive createdAt updatedAt imageUrl sku barcode manufacturerBarcode",
         )
       }
-      const products = await productsQuery.lean();
+      const [products, total] = await Promise.all([
+        productsQuery.lean(),
+        StockProduct.countDocuments(productQuery),
+      ])
+      const productListMeta = paginationMeta(page, limit, total)
+
+      if (searchQuery && lite) {
+        return res.status(200).json({
+          success: true,
+          data: products,
+          meta: productListMeta,
+        });
+      }
 
       const categoryIds = toValidObjectIds(
         products.map((product) => String((product as any).category || "")),
@@ -8766,9 +8837,11 @@ export class StockController {
 
       const warehouseQuantities = new Map<string, number>();
       if (warehouseId && Types.ObjectId.isValid(warehouseId)) {
+        const pageProductIds = products.map((product) => String(product._id))
         const productLocations = await StockProductLocation.find({
           org_id,
           branchId: warehouseId,
+          ...(pageProductIds.length ? { productId: { $in: pageProductIds } } : { productId: { $in: [] } }),
         }).lean();
         productLocations.forEach((location) => {
           const productId = String(location.productId);
@@ -8816,7 +8889,11 @@ export class StockController {
         }
       });
 
-      return res.status(200).json({ success: true, data });
+      return res.status(200).json({
+        success: true,
+        data,
+        meta: productListMeta,
+      });
     } catch (error: any) {
       return res.status(500).json({
         success: false,
@@ -9550,13 +9627,50 @@ export class StockController {
           .json({ success: false, message: "Unauthorized" });
 
       const branchId = String(req.query.branchId || "").trim();
+      const withOccupancy =
+        req.query.occupancy === "1" || req.query.occupancy === "true";
       const filter: Record<string, any> = { org_id };
       if (branchId) filter.branchId = branchId;
 
       const locations = await StockLocation.find(filter)
         .sort({ createdAt: -1 })
         .lean();
-      return res.status(200).json({ success: true, data: locations });
+
+      if (!withOccupancy || !locations.length) {
+        return res.status(200).json({ success: true, data: locations });
+      }
+
+      const locationIds = locations.map((location) => String(location._id));
+      const occupancyRows = await StockProductLocation.aggregate([
+        {
+          $match: {
+            org_id,
+            locationId: { $in: locationIds },
+          },
+        },
+        {
+          $group: {
+            _id: "$locationId",
+            quantity: { $sum: "$quantity" },
+            products: { $sum: 1 },
+          },
+        },
+      ]);
+      const occupancyByLocation = new Map(
+        occupancyRows.map((row) => [String(row._id), row]),
+      );
+
+      return res.status(200).json({
+        success: true,
+        data: locations.map((location) => {
+          const occupancy = occupancyByLocation.get(String(location._id));
+          return {
+            ...location,
+            occupancyQty: Number(occupancy?.quantity || 0),
+            occupancyProducts: Number(occupancy?.products || 0),
+          };
+        }),
+      });
     } catch (error: any) {
       return res.status(500).json({
         success: false,
@@ -9987,7 +10101,39 @@ export class StockController {
         query.soldBy = req.user?.userId;
       }
 
-      const sales = await StockSale.find(query).sort({ createdAt: -1 }).lean();
+      const saleSearch = listSearchRegex(req.query.q)
+      if (saleSearch) {
+        const matchingProducts = await StockProduct.find({
+          org_id,
+          name: saleSearch,
+        })
+          .select("_id")
+          .limit(50)
+          .lean()
+        applySearchOr(query, [
+          { buyerName: saleSearch },
+          { buyerNumber: saleSearch },
+          { buyerLocation: saleSearch },
+          { receiptNumber: saleSearch },
+          {
+            productId: {
+              $in: matchingProducts.map((product) => String(product._id)),
+            },
+          },
+        ])
+      }
+
+      const { page, limit } = parseListPagination(req.query, {
+        defaultLimit: 10,
+      })
+      const [sales, total] = await Promise.all([
+        StockSale.find(query)
+          .sort({ createdAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        StockSale.countDocuments(query),
+      ])
 
       const productIds = [
         ...new Set(sales.map((sale) => sale.productId).filter(Boolean)),
@@ -10027,7 +10173,11 @@ export class StockController {
         };
       });
 
-      return res.status(200).json({ success: true, data });
+      return res.status(200).json({
+        success: true,
+        data,
+        meta: paginationMeta(page, limit, total),
+      });
     } catch (error: any) {
       return res.status(500).json({
         success: false,
@@ -10049,10 +10199,42 @@ export class StockController {
         query.addedBy = req.user?.userId;
       }
 
-      const entries = await StockEntry.find(query)
-        .sort({ createdAt: -1 })
-        .lean();
-      return res.status(200).json({ success: true, data: entries });
+      const entrySearch = listSearchRegex(req.query.q)
+      if (entrySearch) {
+        const matchingProducts = await StockProduct.find({
+          org_id,
+          name: entrySearch,
+        })
+          .select("_id")
+          .limit(50)
+          .lean()
+        applySearchOr(query, [
+          { note: entrySearch },
+          { outsourcedCompany: entrySearch },
+          {
+            productId: {
+              $in: matchingProducts.map((product) => String(product._id)),
+            },
+          },
+        ])
+      }
+
+      const { page, limit } = parseListPagination(req.query, {
+        defaultLimit: 10,
+      })
+      const [entries, total] = await Promise.all([
+        StockEntry.find(query)
+          .sort({ createdAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        StockEntry.countDocuments(query),
+      ])
+      return res.status(200).json({
+        success: true,
+        data: entries,
+        meta: paginationMeta(page, limit, total),
+      });
     } catch (error: any) {
       return res.status(500).json({
         success: false,

@@ -48,7 +48,7 @@ export default function PurchaseRequestsPage() {
         companyApi.getDepartments(),
         stockApi.getStockCategories(),
         companyApi.getBranding(),
-        stockApi.getProducts()
+        stockApi.getProducts({ lite: true, limit: 50 })
       ])
       if (prRes?.success) setRequests(prRes.data)
       if (depRes?.success) setDepartments(depRes.data)

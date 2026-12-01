@@ -147,7 +147,7 @@ function EmployeeInvoicesInner() {
   const loadInvoices = async () => {
     try {
       setLoading(true);
-      const invoicesResponse = await fetch(`${API_URL}/api/stock/invoices`, {
+      const invoicesResponse = await fetch(`${API_URL}/api/stock/invoices?page=1&limit=20`, {
         headers,
       });
       const invoicesData = await invoicesResponse.json();

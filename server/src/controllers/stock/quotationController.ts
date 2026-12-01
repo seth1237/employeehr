@@ -5,7 +5,19 @@ import { StockQuotation } from "../../models/StockQuotation"
 import { QuotationFollowUp } from "../../models/QuotationFollowUp"
 import { Branch } from "../../models/Branch"
 import { User } from "../../models/User"
-import { buildQuotationItems, generateDocumentNumber, isAdminRole, isOwnDocumentsRole, summarizeDocumentTotals } from "./stockShared"
+import { createOrUpdateStockClient } from "../../services/stockClientSave.service"
+import {
+  applySearchOr,
+  buildQuotationItems,
+  documentListSort,
+  generateDocumentNumber,
+  isAdminRole,
+  isOwnDocumentsRole,
+  listSearchRegex,
+  paginationMeta,
+  parseListPagination,
+  summarizeDocumentTotals,
+} from "./stockShared"
 
 function toValidObjectIds(values: Array<string | undefined | null>) {
   return [
@@ -93,6 +105,15 @@ export class QuotationController {
         branchId: branchId ? String(branchId).trim() : undefined,
       })
 
+      void createOrUpdateStockClient({
+        org_id,
+        actorId: String(createdBy),
+        sourceName: String(clientName).trim(),
+        sourceNumber: String(clientNumber).trim(),
+        sourceLocation: normalizedLocation,
+        contactPerson: normalizedContactPerson,
+      }).catch(() => undefined)
+
       return res.status(201).json({ success: true, data: quotation })
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : "Failed to create quotation"
@@ -120,30 +141,41 @@ export class QuotationController {
       const statusFilter = typeof req.query.status === "string" ? req.query.status.trim() : ""
       if (statusFilter) query.status = statusFilter
 
+      const quotationSearch = listSearchRegex(req.query.q)
+      if (quotationSearch) {
+        applySearchOr(query, [
+          { quotationNumber: quotationSearch },
+          { "client.name": quotationSearch },
+          { "client.number": quotationSearch },
+          { "client.location": quotationSearch },
+        ])
+      }
+
       if (String(req.query.count) === "1") {
         const count = await StockQuotation.countDocuments(query)
         return res.status(200).json({ success: true, data: { count } })
       }
 
-      const requestedPage = Number(req.query.page)
-      const requestedLimit = Number(req.query.limit)
-      const paginated =
-        Number.isFinite(requestedPage) ||
-        Number.isFinite(requestedLimit)
-      const page = Math.max(1, Number.isFinite(requestedPage) ? requestedPage : 1)
-      const limit = Math.min(
-        100,
-        Math.max(1, Number.isFinite(requestedLimit) ? requestedLimit : 20),
-      )
+      const { page, limit } = parseListPagination(req.query)
+      const sort = documentListSort(req.query.sort)
 
-      const quotationQuery = StockQuotation.find(query).sort({ createdAt: -1 })
-      if (paginated) {
-        quotationQuery.skip((page - 1) * limit).limit(limit)
-      }
-
-      const [quotations, total] = await Promise.all([
-        quotationQuery.lean(),
-        paginated ? StockQuotation.countDocuments(query) : Promise.resolve(0),
+      const [quotations, total, statusRows] = await Promise.all([
+        StockQuotation.find(query)
+          .sort(sort)
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        StockQuotation.countDocuments(query),
+        StockQuotation.aggregate([
+          { $match: query },
+          {
+            $group: {
+              _id: "$status",
+              count: { $sum: 1 },
+              amount: { $sum: { $ifNull: ["$subTotal", 0] } },
+            },
+          },
+        ]),
       ])
       const creatorIds = toValidObjectIds(
         quotations.map((quotation) => quotation.createdBy),
@@ -189,20 +221,26 @@ export class QuotationController {
         }
       })
 
+      const summary = {
+        total,
+        amount: 0,
+        pending: 0,
+        draft: 0,
+        converted: 0,
+      }
+      for (const row of statusRows as Array<{ _id?: string; count?: number; amount?: number }>) {
+        summary.amount += Number(row.amount || 0)
+        const status = String(row._id || "")
+        const count = Number(row.count || 0)
+        if (status === "pending_approval") summary.pending = count
+        else if (status === "draft") summary.draft = count
+        else if (status === "converted") summary.converted = count
+      }
+
       return res.status(200).json({
         success: true,
         data: enriched,
-        ...(paginated
-          ? {
-              meta: {
-                page,
-                limit,
-                total,
-                totalPages: Math.ceil(total / limit),
-                hasMore: page * limit < total,
-              },
-            }
-          : {}),
+        meta: { ...paginationMeta(page, limit, total), summary },
       })
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : "Failed to fetch quotations"

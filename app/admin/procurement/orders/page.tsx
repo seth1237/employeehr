@@ -49,7 +49,7 @@ export default function PurchaseOrdersPage() {
         procurementApi.getSuppliers(),
         procurementApi.getPurchaseRequests(),
         companyApi.getBranding(),
-        stockApi.getProducts()
+        stockApi.getProducts({ lite: true, limit: 50 })
       ])
       if (ordRes?.success) setOrders(ordRes.data)
       if (supRes?.success) setSuppliers(supRes.data)

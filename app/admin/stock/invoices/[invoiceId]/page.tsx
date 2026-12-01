@@ -181,7 +181,7 @@ export default function InvoiceDetailPage({
     setProductsLoading(true)
     setProductsError("")
     try {
-      const res = await stockApi.getProducts()
+      const res = await stockApi.getProducts({ lite: true, limit: 50 })
       if (!res?.success) {
         throw new Error(res.message || "Failed to load products")
       }

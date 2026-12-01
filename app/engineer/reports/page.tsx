@@ -29,12 +29,40 @@ function monthLabel(value: string) {
   return new Date(year, month - 1, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" })
 }
 
+const REPORT_STATUSES = [
+  { id: "all", label: "All" },
+  { id: "completed", label: "Completed" },
+  { id: "pending", label: "Pending" },
+] as const
+
+type ReportStatus = (typeof REPORT_STATUSES)[number]["id"]
+
+function activityStatus(row: any) {
+  return String(row?.status || "").toLowerCase()
+}
+
+function isCompletedActivity(row: any) {
+  return ["completed", "closed", "resolved"].includes(activityStatus(row))
+}
+
+function isPendingActivity(row: any) {
+  const status = activityStatus(row)
+  return Boolean(status) && !["completed", "cancelled", "closed", "resolved", "dismissed"].includes(status)
+}
+
+function matchesReportStatus(row: any, filter: ReportStatus) {
+  if (filter === "completed") return isCompletedActivity(row)
+  if (filter === "pending") return isPendingActivity(row)
+  return true
+}
+
 export default function EngineerReportsPage() {
   const { toast } = useToast()
   const user = getUser()
   const lead = isTechnicalServiceLead(user?.role)
   const [month, setMonth] = useState(monthValue)
   const [engineerId, setEngineerId] = useState(lead ? "all" : "")
+  const [statusFilter, setStatusFilter] = useState<ReportStatus>("all")
   const [loading, setLoading] = useState(true)
   const [downloading, setDownloading] = useState(false)
   const [payload, setPayload] = useState<any>(null)
@@ -69,16 +97,15 @@ export default function EngineerReportsPage() {
   const loggedTypes = new Set(LOGGED_ACTIVITY_TYPES.map((item) => item.id))
   const isLogged = (row: any) =>
     String(row.kind || "") === "logged" || loggedTypes.has(String(row.type || ""))
-  const fieldWork = activities.filter((row: any) => !isLogged(row))
-  const otherWork = activities.filter((row: any) => isLogged(row))
-  const fieldCompleted = fieldWork.filter(
-    (row: any) => String(row.status || "").toLowerCase() === "completed",
-  ).length
-  const fieldOpen = fieldWork.filter((row: any) => {
-    const status = String(row.status || "").toLowerCase()
-    return status && !["completed", "cancelled", "closed", "resolved", "dismissed"].includes(status)
-  }).length
+  const visibleActivities = activities.filter((row: any) => matchesReportStatus(row, statusFilter))
+  const fieldWork = visibleActivities.filter((row: any) => !isLogged(row))
+  const otherWork = visibleActivities.filter((row: any) => isLogged(row))
+  const allFieldWork = activities.filter((row: any) => !isLogged(row))
+  const allOtherWork = activities.filter((row: any) => isLogged(row))
+  const fieldCompleted = allFieldWork.filter((row: any) => isCompletedActivity(row)).length
+  const fieldOpen = allFieldWork.filter((row: any) => isPendingActivity(row)).length
   const engineerName = payload?.engineer?.name || "Engineer"
+  const statusLabel = REPORT_STATUSES.find((item) => item.id === statusFilter)?.label || "All"
 
   const download = async () => {
     setDownloading(true)
@@ -86,8 +113,8 @@ export default function EngineerReportsPage() {
       const branding = await loadReportBranding()
       await downloadEngineerActivityPdf({
         engineerName,
-        periodLabel: monthLabel(month),
-        activities,
+        periodLabel: `${monthLabel(month)} · ${statusLabel}`,
+        activities: visibleActivities,
         branding,
       })
     } catch (error: any) {
@@ -109,13 +136,13 @@ export default function EngineerReportsPage() {
         title="Reports"
         description={
           lead
-            ? "Download the month’s field jobs and other activities for every engineer, or just one person."
-            : "Download your month: field jobs plus office, CME, SME, and other activities."
+            ? "Choose completed, pending, or all, then download the month’s field jobs and other activities."
+            : "Choose completed, pending, or all before downloading your month."
         }
         actions={
           <Button onClick={() => void download()} disabled={downloading} className="h-10">
             <Download className="mr-1.5 h-4 w-4" />
-            {downloading ? "Preparing…" : "Download activity"}
+            {downloading ? "Preparing…" : `Download ${statusLabel.toLowerCase()}`}
           </Button>
         }
       />
@@ -150,14 +177,30 @@ export default function EngineerReportsPage() {
             </select>
           </label>
         ) : null}
-        <p className="pb-2 text-sm text-muted-foreground">{monthLabel(month)}</p>
+        <label className="space-y-1 text-sm">
+          <span className="text-xs font-medium uppercase tracking-wide text-slate-500">Status</span>
+          <select
+            value={statusFilter}
+            onChange={(event) => setStatusFilter(event.target.value as ReportStatus)}
+            className="h-11 rounded-md border bg-white px-3 text-sm"
+          >
+            {REPORT_STATUSES.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="pb-2 text-sm text-muted-foreground">
+          {monthLabel(month)} · {statusLabel}
+        </p>
       </div>
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <EngineerKpi label="Field jobs" value={fieldWork.length} icon={ClipboardList} />
+        <EngineerKpi label="Field jobs" value={allFieldWork.length} icon={ClipboardList} />
         <EngineerKpi label="Completed" value={fieldCompleted} icon={ClipboardList} />
         <EngineerKpi label="Open" value={fieldOpen} icon={Wrench} />
-        <EngineerKpi label="Other activities" value={otherWork.length} icon={ListTodo} />
+        <EngineerKpi label="Other activities" value={allOtherWork.length} icon={ListTodo} />
       </div>
 
       <section className="overflow-hidden rounded-xl border bg-white">
@@ -166,7 +209,7 @@ export default function EngineerReportsPage() {
         </div>
         {fieldWork.length === 0 ? (
           <p className="px-4 py-10 text-center text-sm text-muted-foreground">
-            No field jobs in {monthLabel(month)}.
+            No {statusFilter === "all" ? "" : `${statusLabel.toLowerCase()} `}field jobs in {monthLabel(month)}.
           </p>
         ) : (
           <ul className="divide-y">
@@ -208,7 +251,9 @@ export default function EngineerReportsPage() {
         </div>
         {otherWork.length === 0 ? (
           <p className="px-4 py-10 text-center text-sm text-muted-foreground">
-            No other activities logged in {monthLabel(month)}.
+            {statusFilter === "pending"
+              ? "Office, CME, and other logged work is completed, so it is hidden on Pending."
+              : `No other activities logged in ${monthLabel(month)}.`}
           </p>
         ) : (
           <ul className="divide-y">

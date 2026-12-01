@@ -835,10 +835,10 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
             : Promise.resolve({ success: true, data: [] }),
           api.crm.getTickets().catch(() => ({ success: false, data: [] })),
           stockApi
-            .getAccountsClients()
+            .getAccountsClients(1, 50)
             .catch(() => ({ success: false, data: [] })),
           stockApi
-            .getSavedClients()
+            .getSavedClients(1, 50)
             .catch(() => ({ success: false, data: [] })),
           stockApi
             .getClientGroups()
@@ -846,7 +846,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
           stockApi
             .getClientContactRoles()
             .catch(() => ({ success: false, data: [] })),
-          stockApi.getProducts().catch(() => ({ success: false, data: [] })),
+          stockApi.getProducts({ lite: true, limit: 50 }).catch(() => ({ success: false, data: [] })),
           usersApi.getAll().catch(() => ({ success: false, data: [] })),
         ]);
         if (generation !== machineLoadGeneration.current) return;

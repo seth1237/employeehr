@@ -2,6 +2,8 @@ import crypto from "crypto"
 import { EmailSuppression, type EmailSuppressionReason } from "../models/EmailSuppression"
 import { EmailEvent, type EmailEventType } from "../models/EmailEvent"
 
+const EMAIL_IN_TEXT = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi
+
 export function normalizeMarketingEmail(email: string) {
   return String(email || "").trim().toLowerCase()
 }
@@ -10,13 +12,24 @@ export function hasValidMarketingEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizeMarketingEmail(email))
 }
 
+export function extractMarketingEmail(raw: string) {
+  const text = String(raw || "").trim()
+  if (!text) return ""
+  const angled = text.match(/<([^<>]+)>/)
+  const candidate = normalizeMarketingEmail(angled?.[1] || text)
+  if (hasValidMarketingEmail(candidate)) return candidate
+  EMAIL_IN_TEXT.lastIndex = 0
+  const match = text.match(EMAIL_IN_TEXT)
+  return match?.[0] ? normalizeMarketingEmail(match[0]) : ""
+}
+
 export function parseManualEmails(raw: string | string[] | undefined) {
-  const chunks = Array.isArray(raw) ? raw : [String(raw || "")]
-  const found = chunks
-    .flatMap((value) => String(value || "").split(/[\s,;]+/g))
-    .map((value) => normalizeMarketingEmail(value))
-    .filter((value) => hasValidMarketingEmail(value))
-  return Array.from(new Set(found))
+  const text = Array.isArray(raw) ? raw.join("\n") : String(raw || "")
+  EMAIL_IN_TEXT.lastIndex = 0
+  const found = Array.from(text.matchAll(EMAIL_IN_TEXT)).map((match) =>
+    normalizeMarketingEmail(match[0]),
+  )
+  return Array.from(new Set(found.filter((value) => hasValidMarketingEmail(value))))
 }
 
 export async function suppressedEmailSet(orgId: string) {

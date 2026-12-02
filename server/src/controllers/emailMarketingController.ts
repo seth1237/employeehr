@@ -19,7 +19,7 @@ import {
   syncListmonkCampaignById,
 } from "../lib/listmonk"
 import {
-  hasValidMarketingEmail,
+  extractMarketingEmail,
   normalizeMarketingEmail,
   parseManualEmails,
   recordEmailEvent,
@@ -161,6 +161,7 @@ async function resolveLaunchAudience(
       key: `manual:${email}`,
       name: email.split("@")[0] || email,
       email,
+      phone: "",
       location: "",
       contactPerson: email.split("@")[0] || email,
       contactName: email.split("@")[0] || email,
@@ -173,8 +174,8 @@ async function resolveLaunchAudience(
   const duplicates: any[] = []
   const suppressed: any[] = []
   for (const row of matching) {
-    const email = normalizeMarketingEmail(String(row.email || ""))
-    if (!hasValidMarketingEmail(email)) continue
+    const email = extractMarketingEmail(String(row.email || ""))
+    if (!email) continue
     if (blocked.has(email)) {
       suppressed.push(row)
       continue
@@ -329,9 +330,9 @@ export class EmailMarketingController {
       if (!isAdminRole(req.user?.role)) {
         return res.status(403).json({ success: false, message: "Only admin/HR can send test emails" })
       }
-      const to = String(req.body?.to || "").trim().toLowerCase()
+      const to = extractMarketingEmail(req.body?.to || "")
       const subject = String(req.body?.subject || "").trim()
-      if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+      if (!to) {
         return res.status(400).json({ success: false, message: "A valid test email address is required" })
       }
       if (!subject) return res.status(400).json({ success: false, message: "Subject is required" })
@@ -619,7 +620,7 @@ export class EmailMarketingController {
         ...audience.eligible.map((row: any) => ({
           key: row.key,
           name: row.name,
-          email: normalizeMarketingEmail(row.email),
+          email: extractMarketingEmail(row.email) || normalizeMarketingEmail(row.email),
           location: row.location,
           contactName: row.contactName || row.contactPerson,
           contactRole: row.contactRole,
@@ -629,7 +630,7 @@ export class EmailMarketingController {
         ...audience.duplicates.map((row: any) => ({
           key: row.key,
           name: row.name,
-          email: normalizeMarketingEmail(row.email),
+          email: extractMarketingEmail(row.email) || normalizeMarketingEmail(row.email),
           location: row.location,
           contactName: row.contactName || row.contactPerson,
           contactRole: row.contactRole,
@@ -641,7 +642,7 @@ export class EmailMarketingController {
         ...audience.suppressed.map((row: any) => ({
           key: row.key,
           name: row.name,
-          email: normalizeMarketingEmail(row.email),
+          email: extractMarketingEmail(row.email) || normalizeMarketingEmail(row.email),
           location: row.location,
           contactName: row.contactName || row.contactPerson,
           contactRole: row.contactRole,

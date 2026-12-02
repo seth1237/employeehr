@@ -192,6 +192,7 @@ function EmailMarketingInner() {
     engine: "listmonk" | "smtp"
     connected: boolean
     url?: string
+    fromEmail?: string
     error?: string
   } | null>(null)
   const [reviewMeta, setReviewMeta] = useState<{
@@ -329,14 +330,10 @@ function EmailMarketingInner() {
   }, [products, filters.quotationCategoryId])
 
   const parsedManualEmails = useMemo(() => {
-    return Array.from(
-      new Set(
-        manualEmails
-          .split(/[\s,;]+/)
-          .map((value) => value.trim().toLowerCase())
-          .filter((value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)),
-      ),
-    )
+    const found = Array.from(
+      String(manualEmails || "").matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi),
+    ).map((match) => match[0].trim().toLowerCase())
+    return Array.from(new Set(found))
   }, [manualEmails])
   const selectedCount = selectedKeys.size + parsedManualEmails.length
   const visibleCount = clients.length
@@ -594,7 +591,7 @@ function EmailMarketingInner() {
             {engine ? (
               <p className={`text-xs ${engine.engine === "listmonk" && engine.connected ? "text-emerald-700" : engine.engine === "listmonk" ? "text-amber-700" : "text-muted-foreground"}`}>
                 {engine.engine === "listmonk" && engine.connected
-                  ? `Sending via Listmonk${engine.url ? ` (${engine.url})` : ""}`
+                  ? `Sending via Listmonk as ${engine.fromEmail || "the mail server From address"}${engine.url ? ` (${engine.url})` : ""}`
                   : engine.engine === "listmonk"
                     ? `Listmonk is configured but unreachable${engine.error ? `: ${engine.error}` : ""}`
                     : "Listmonk is not configured — campaigns send through Elevate SMTP"}
@@ -876,10 +873,10 @@ function EmailMarketingInner() {
                 rows={3}
                 value={manualEmails}
                 onChange={(event) => setManualEmails(event.target.value)}
-                placeholder="a@gmail.com, b@gmail.com"
+                placeholder="a@gmail.com, Jane Doe <b@hospital.co.ke>"
               />
               <p className="text-xs text-muted-foreground">
-                Separate with commas, spaces, or new lines.
+                Gmail and company-domain addresses both work. Separate with commas, spaces, or new lines.
                 {parsedManualEmails.length > 0
                   ? ` ${parsedManualEmails.length} extra recipient${parsedManualEmails.length === 1 ? "" : "s"} added.`
                   : ""}

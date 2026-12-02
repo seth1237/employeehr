@@ -253,6 +253,118 @@ const MACHINE_STATUS_OPTIONS = [
   { value: "decommissioned", label: "Decommissioned" },
 ];
 
+function formatMachineExportDate(value?: string) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toISOString().slice(0, 10);
+}
+
+function machineStatusLabel(status?: string) {
+  return MACHINE_STATUS_OPTIONS.find((option) => option.value === status)?.label || status || "";
+}
+
+function machineExportRows(machines: InstalledMachine[]) {
+  return machines.map((machine) => ({
+    "Machine name": machine.productName || "",
+    Category: machine.category || "",
+    "Serial number": machine.serialNumber || "",
+    "Asset tag": machine.assetTag || "",
+    Manufacturer: machine.manufacturer || "",
+    Model: machine.model || "",
+    "Asset class": machine.assetClass || "",
+    Criticality: machine.criticality || "",
+    Status: machineStatusLabel(machine.status),
+    "Client name": machine.client?.name || "",
+    "Client phone": machine.client?.number || "",
+    "Client location": machine.client?.location || "",
+    "Contact person": machine.client?.contactPerson || "",
+    "Installation location": machine.installationLocation || "",
+    "Installation date": formatMachineExportDate(machine.installationDate),
+    "Commissioned date": formatMachineExportDate(machine.commissionedDate),
+    "Warranty until": formatMachineExportDate(machine.warrantyUntil),
+    "Next service date": formatMachineExportDate(machine.nextServiceDate),
+    "Installed by": machine.installedBy || "",
+    Attendant: machine.attendant || "",
+    "Attendant role": machine.attendantRole || "",
+    "Attendant phone": machine.attendantNumber || "",
+    Trained: machine.isTrained ? "Yes" : "No",
+    "Service contract": machine.serviceContractName || "",
+    Notes: machine.notes || "",
+  }));
+}
+
+function serviceExportRows(machines: InstalledMachine[], services: ServiceRecord[]) {
+  const machineById = new Map(machines.map((machine) => [machine._id, machine]));
+  return services
+    .filter((service) => !service.isReminder && machineById.has(service.machineId))
+    .map((service) => {
+      const machine = machineById.get(service.machineId);
+      return {
+        "Machine name": machine?.productName || service.machine?.productName || "",
+        "Serial number": machine?.serialNumber || service.machine?.serialNumber || "",
+        "Client name": machine?.client?.name || service.machine?.client?.name || "",
+        "Service type": service.serviceType || "",
+        "Scheduled date": formatMachineExportDate(service.scheduledDate),
+        "Completed date": formatMachineExportDate(service.completedDate),
+        Technician: service.technician || "",
+        Cost: service.cost ?? "",
+        Notes: service.notes || "",
+      };
+    });
+}
+
+function slugForExportFilename(value: string) {
+  const slug = String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  return slug || "search";
+}
+
+async function downloadMachinesWorkbook(
+  machines: InstalledMachine[],
+  services: ServiceRecord[],
+  filename: string,
+) {
+  const xlsxModule = await import("xlsx");
+  const XLSX = (xlsxModule as any).utils ? xlsxModule : (xlsxModule as any).default;
+  const workbook = XLSX.utils.book_new();
+  const machineSheet = XLSX.utils.json_to_sheet(machineExportRows(machines));
+  machineSheet["!cols"] = [
+    { wch: 28 }, { wch: 18 }, { wch: 16 }, { wch: 14 }, { wch: 16 },
+    { wch: 16 }, { wch: 14 }, { wch: 12 }, { wch: 18 }, { wch: 24 },
+    { wch: 14 }, { wch: 18 }, { wch: 18 }, { wch: 22 }, { wch: 14 },
+    { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 16 },
+    { wch: 14 }, { wch: 14 }, { wch: 10 }, { wch: 22 }, { wch: 28 },
+  ];
+  XLSX.utils.book_append_sheet(workbook, machineSheet, "Machines");
+  const serviceRows = serviceExportRows(machines, services);
+  if (serviceRows.length > 0) {
+    const serviceSheet = XLSX.utils.json_to_sheet(serviceRows);
+    serviceSheet["!cols"] = [
+      { wch: 28 }, { wch: 16 }, { wch: 24 }, { wch: 20 }, { wch: 14 },
+      { wch: 14 }, { wch: 18 }, { wch: 10 }, { wch: 28 },
+    ];
+    XLSX.utils.book_append_sheet(workbook, serviceSheet, "Services");
+  }
+  const workbookOutput = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+  const url = URL.createObjectURL(
+    new Blob([workbookOutput], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 interface ScheduleInstallationForm {
   invoiceId: string;
   candidateKey: string;
@@ -707,6 +819,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
   const [machineYearFilter, setMachineYearFilter] = useState("");
   const [machineSortBy, setMachineSortBy] = useState("installationDate_desc");
   const [machinePage, setMachinePage] = useState(1);
+  const [exportingMachines, setExportingMachines] = useState(false);
   const machinePageSize = 20;
   const [selectedMachine, setSelectedMachine] =
     useState<InstalledMachine | null>(null);
@@ -1467,6 +1580,44 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
     const start = (machinePage - 1) * machinePageSize;
     return filteredMachines.slice(start, start + machinePageSize);
   }, [filteredMachines, machinePage]);
+
+  const canExportSearchResults =
+    machineSearch.trim().length > 0 && filteredMachines.length > 0;
+
+  const exportMachineWorkbook = async (rows: InstalledMachine[], filename: string) => {
+    if (rows.length === 0 || exportingMachines) return;
+    setExportingMachines(true);
+    try {
+      await downloadMachinesWorkbook(rows, services, filename);
+      toast({
+        title: "Excel exported",
+        description: `${rows.length} machine${rows.length === 1 ? "" : "s"} downloaded.`,
+      });
+    } catch (error: any) {
+      toast({
+        title: "Export failed",
+        description: error?.message || "Could not export machine data.",
+        variant: "destructive",
+      });
+    } finally {
+      setExportingMachines(false);
+    }
+  };
+
+  const handleExportSearchResults = () => {
+    if (!canExportSearchResults) return;
+    const today = new Date().toISOString().split("T")[0];
+    const filename = `installed-machines_${slugForExportFilename(machineSearch)}_${today}.xlsx`;
+    return exportMachineWorkbook(filteredMachines, filename);
+  };
+
+  const handleExportSelectedMachine = () => {
+    if (!selectedMachine) return;
+    const today = new Date().toISOString().split("T")[0];
+    const label = selectedMachine.serialNumber || selectedMachine.productName || "machine";
+    const filename = `installed-machine_${slugForExportFilename(label)}_${today}.xlsx`;
+    return exportMachineWorkbook([selectedMachine], filename);
+  };
 
   const machineVisiblePages = useMemo(() => {
     const count = Math.min(8, machineTotalPages);
@@ -3677,6 +3828,18 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                         onChange={(e) => setMachineSearch(e.target.value)}
                         className="w-full sm:w-64"
                       />
+                      {canExportSearchResults ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={handleExportSearchResults}
+                          disabled={exportingMachines}
+                          className="w-full sm:w-auto"
+                        >
+                          <Download className="mr-2 h-4 w-4" />
+                          {exportingMachines ? "Exporting..." : "Export Excel"}
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                 </CardHeader>
@@ -3973,13 +4136,27 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                 <Card className="overflow-hidden shadow-sm">
                   <CardHeader className="flex flex-row items-center justify-between border-b bg-muted/30 pb-3">
                     <CardTitle className="text-base">Machine details</CardTitle>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setSelectedMachine(null)}
-                    >
-                      Close
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      {machineSearch.trim() ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={handleExportSelectedMachine}
+                          disabled={exportingMachines}
+                        >
+                          <Download className="mr-1.5 h-3.5 w-3.5" />
+                          {exportingMachines ? "Exporting..." : "Export Excel"}
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setSelectedMachine(null)}
+                      >
+                        Close
+                      </Button>
+                    </div>
                   </CardHeader>
                   <CardContent className="pt-6 space-y-4">
                     <div>

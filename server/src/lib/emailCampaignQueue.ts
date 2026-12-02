@@ -4,8 +4,8 @@ import { EmailCampaign } from "../models/EmailCampaign"
 import emailService from "../services/email.service"
 import { personalizeMarketingText } from "./marketing-email"
 import {
+  extractMarketingEmail,
   hasValidMarketingEmail,
-  normalizeMarketingEmail,
   recordEmailEvent,
   suppressMarketingEmail,
   suppressedEmailSet,
@@ -144,8 +144,8 @@ export async function processCampaignBatch(
       continue
     }
 
-    const email = normalizeMarketingEmail(recipient.email)
-    if (!hasValidMarketingEmail(email)) {
+    const email = extractMarketingEmail(recipient.email)
+    if (!email || !hasValidMarketingEmail(email)) {
       recipient.status = "skipped"
       recipient.skipReason = "invalid_email"
       doc.skippedCount = (doc.skippedCount || 0) + 1

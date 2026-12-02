@@ -46,6 +46,7 @@ import {
   renderCompanyBrandedEmail,
   renderInfoPanel,
 } from "../lib/email-templates";
+import { extractMarketingEmail } from "../lib/email-suppression";
 import { smsService } from "../services/sms.service";
 import { mpesaService } from "../services/mpesa.service";
 import {
@@ -362,8 +363,7 @@ async function ensureWebsitePortalUser(orgId: string, payload: any) {
 }
 
 function hasValidEmail(raw?: string | null) {
-  if (!raw) return false;
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.trim());
+  return Boolean(extractMarketingEmail(raw || ""));
 }
 
 function upsertBulkSmsClient(
@@ -382,7 +382,7 @@ function upsertBulkSmsClient(
   const phone = String(client?.number || "").trim();
   const name = String(client?.name || "").trim();
   const location = String(client?.location || "").trim();
-  const email = String(client?.email || "").trim().toLowerCase();
+  const email = extractMarketingEmail(client?.email || "");
   
   if (mode === "sms" && !hasValidSmsPhone(phone)) return null;
   if (mode === "email" && !hasValidEmail(email)) return null;
@@ -640,7 +640,7 @@ export async function buildBulkSmsAudience(
     
     for (const lead of rawLeads as any[]) {
       const phone = String(lead.phoneNumber || "").trim()
-      const email = String(lead.email || "").trim().toLowerCase()
+      const email = extractMarketingEmail(lead.email || "")
       if (mode === "sms" && !hasValidSmsPhone(phone)) continue
       if (mode === "email" && !hasValidEmail(email)) continue
       
@@ -709,7 +709,7 @@ export async function buildBulkSmsAudience(
       for (const contact of matchingContacts) {
         const contactName = String(contact.name || "").trim();
         const phone = String(contact.phone || "").trim();
-        const email = String(contact.email || "").trim().toLowerCase();
+        const email = extractMarketingEmail(contact.email || "");
         
         if (mode === "sms" && !hasValidSmsPhone(phone)) continue;
         if (mode === "email" && !hasValidEmail(email)) continue;

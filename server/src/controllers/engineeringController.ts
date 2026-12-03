@@ -1973,10 +1973,23 @@ export class EngineeringController {
       if (!org_id || !userId) {
         return res.status(401).json({ success: false, message: "Unauthorized" });
       }
-      const data = await StockExpenseClaim.find({ org_id, employeeId: userId })
+      const me = await User.findById(userId).select("_id email").lean();
+      const employeeIds = Array.from(
+        new Set([userId, me?._id ? String(me._id) : "", String(me?.email || "").trim()].filter(Boolean)),
+      );
+      const data = await StockExpenseClaim.find({
+        org_id,
+        employeeId: { $in: employeeIds },
+      })
         .sort({ createdAt: -1 })
         .lean();
-      return res.status(200).json({ success: true, data });
+      return res.status(200).json({
+        success: true,
+        data: data.map((row) => ({
+          ...row,
+          status: row.status === "reimbursed" ? "paid" : row.status,
+        })),
+      });
     } catch (error: any) {
       return res.status(500).json({ success: false, message: error.message });
     }
@@ -1989,11 +2002,38 @@ export class EngineeringController {
       if (!org_id || !userId) {
         return res.status(401).json({ success: false, message: "Unauthorized" });
       }
-      const { items, purpose, receiptNote, woId } = req.body || {};
+      const { items, purpose, receiptNote, woId, woNumber, lineKey } = req.body || {};
       if (!Array.isArray(items) || !items.length || !String(purpose || "").trim()) {
         return res.status(400).json({
           success: false,
           message: "Purpose and at least one expense line are required",
+        });
+      }
+      const resolvedWoId = String(woId || "").trim();
+      const resolvedWoNumber = String(woNumber || "").trim();
+      const resolvedLineKey = String(lineKey || "all").trim() || "all";
+      if (!resolvedWoId) {
+        return res.status(400).json({ success: false, message: "Select the work order first" });
+      }
+      const existing = await StockExpenseClaim.find({
+        org_id,
+        employeeId: userId,
+        status: { $ne: "rejected" },
+        $or: [
+          { woId: resolvedWoId },
+          ...(resolvedWoNumber ? [{ woId: resolvedWoNumber }, { woNumber: resolvedWoNumber }] : []),
+        ],
+      })
+        .select("lineKey woId woNumber")
+        .lean();
+      const alreadyClaimed = existing.some((row) => {
+        const claimedLine = String(row.lineKey || "all");
+        return claimedLine === "all" || resolvedLineKey === "all" || claimedLine === resolvedLineKey;
+      });
+      if (alreadyClaimed) {
+        return res.status(409).json({
+          success: false,
+          message: "This expense was already claimed and cannot be filled again",
         });
       }
       const me = await User.findById(userId).select("firstName lastName email").lean();
@@ -2019,7 +2059,9 @@ export class EngineeringController {
         status: "submitted",
         submittedAt: new Date(),
         source: "engineer",
-        woId: woId ? String(woId) : undefined,
+        woId: resolvedWoId,
+        woNumber: resolvedWoNumber || undefined,
+        lineKey: resolvedLineKey,
       });
       void notifyTechnicalService({
         org_id,

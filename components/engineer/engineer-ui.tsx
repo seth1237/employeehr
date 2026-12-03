@@ -89,10 +89,16 @@ export function EngineerStatusBadge({ status, label }: { status?: string; label?
   const value = String(status || "").toLowerCase()
   const text = label || value.replace(/_/g, " ") || "open"
   let className = "border-slate-200 bg-slate-50 text-slate-700"
-  if (value === "completed") className = "border-emerald-200 bg-emerald-50 text-emerald-800"
-  else if (value === "in_progress") className = "border-sky-200 bg-sky-50 text-sky-800"
-  else if (value === "assigned" || value === "open") className = "border-amber-200 bg-amber-50 text-amber-800"
-  else if (value === "overdue" || value === "cancelled") className = "border-rose-200 bg-rose-50 text-rose-800"
+  if (value === "completed" || value === "paid" || value === "reimbursed") {
+    className = "border-emerald-200 bg-emerald-50 text-emerald-800"
+  } else if (value === "submitted" || value === "approved") {
+    className = "border-sky-200 bg-sky-50 text-sky-800"
+  } else if (value === "in_progress") className = "border-sky-200 bg-sky-50 text-sky-800"
+  else if (value === "assigned" || value === "open" || value === "draft") {
+    className = "border-amber-200 bg-amber-50 text-amber-800"
+  } else if (value === "overdue" || value === "cancelled" || value === "rejected") {
+    className = "border-rose-200 bg-rose-50 text-rose-800"
+  }
   else if (value === "installation_pending" || value === "waiting_parts") {
     className = "border-amber-200 bg-amber-50 text-amber-800"
   }

@@ -2215,6 +2215,8 @@ export const engineeringApi = {
     purpose: string
     items: { description: string; amount: number; category?: string }[]
     woId?: string
+    woNumber?: string
+    lineKey?: string
     receiptNote?: string
   }) => client.post<any>("/api/engineering/expenses", data),
   getToolRequests: () => client.get<any[]>("/api/engineering/tools"),

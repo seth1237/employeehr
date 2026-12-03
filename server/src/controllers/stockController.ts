@@ -3993,7 +3993,7 @@ export class StockController {
       if (!org_id || !actorId)
         return res.status(401).json({ success: false, message: "Unauthorized" });
 
-      const { employeeId, employeeName, items, purpose, receiptNote, status, woId, source } = req.body || {};
+      const { employeeId, employeeName, items, purpose, receiptNote, status, woId, woNumber, lineKey, source } = req.body || {};
       const role = String(req.user?.role || "");
       const isFieldEngineer = ["technical_service_engineer", "technical_service_lead"].includes(role);
       let resolvedEmployeeId = String(employeeId || "").trim();
@@ -4020,6 +4020,32 @@ export class StockController {
       );
       const claimNumber = `CLM-${Date.now().toString().slice(-8)}`;
       const claimStatus = status === "submitted" ? "submitted" : "draft";
+      const resolvedWoId = woId ? String(woId).trim() : "";
+      const resolvedWoNumber = woNumber ? String(woNumber).trim() : "";
+      const resolvedLineKey = String(lineKey || "").trim() || (resolvedWoId ? "all" : "");
+      if (resolvedSource === "engineer" && resolvedWoId) {
+        const existing = await StockExpenseClaim.find({
+          org_id,
+          employeeId: resolvedEmployeeId,
+          status: { $ne: "rejected" },
+          $or: [
+            { woId: resolvedWoId },
+            ...(resolvedWoNumber ? [{ woId: resolvedWoNumber }, { woNumber: resolvedWoNumber }] : []),
+          ],
+        })
+          .select("lineKey")
+          .lean();
+        const alreadyClaimed = existing.some((row) => {
+          const claimedLine = String(row.lineKey || "all");
+          return claimedLine === "all" || resolvedLineKey === "all" || claimedLine === resolvedLineKey;
+        });
+        if (alreadyClaimed) {
+          return res.status(409).json({
+            success: false,
+            message: "This expense was already claimed and cannot be filled again",
+          });
+        }
+      }
 
       const claim = await StockExpenseClaim.create({
         org_id,
@@ -4037,7 +4063,9 @@ export class StockController {
         status: claimStatus,
         submittedAt: claimStatus === "submitted" ? new Date() : undefined,
         source: resolvedSource,
-        woId: woId ? String(woId) : undefined,
+        woId: resolvedWoId || undefined,
+        woNumber: resolvedWoNumber || undefined,
+        lineKey: resolvedLineKey || undefined,
       });
 
       if (claim.source === "engineer") {

@@ -26,6 +26,8 @@ export interface IStockExpenseClaim {
   plannerDate?: string
   source?: "manual" | "sales_planner" | "engineer"
   woId?: string
+  woNumber?: string
+  lineKey?: string
   createdAt?: Date
   updatedAt?: Date
 }
@@ -67,6 +69,8 @@ const stockExpenseClaimSchema = new Schema<IStockExpenseClaim>(
       default: "manual",
     },
     woId: { type: String, index: true },
+    woNumber: { type: String, index: true },
+    lineKey: { type: String },
   },
   { timestamps: true },
 )

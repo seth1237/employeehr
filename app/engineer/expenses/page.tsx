@@ -4,14 +4,13 @@ import { useEffect, useMemo, useState } from "react"
 import { engineeringApi } from "@/lib/api"
 import { getUser } from "@/lib/auth"
 import { PageLoadingSkeleton } from "@/components/admin/ui/page-states"
-import { EngineerHeader, EngineerPage } from "@/components/engineer/engineer-ui"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
-import { Badge } from "@/components/ui/badge"
-import { DesktopTableShell } from "@/components/admin/ui/mobile-list"
+import { DesktopTableShell, MobileCard, MobileCardList } from "@/components/admin/ui/mobile-list"
+import { EngineerHeader, EngineerPage, EngineerStatusBadge } from "@/components/engineer/engineer-ui"
 
 type CostLine = { purpose: string; amount: number }
 
@@ -173,6 +172,45 @@ function claimStatusLabel(status?: string) {
   return value || "submitted"
 }
 
+function isOpenClaim(claim?: any) {
+  return claimStatusLabel(claim?.status) !== "rejected"
+}
+
+function claimJobKeys(claim?: any) {
+  return [claim?.woId, claim?.woNumber]
+    .map((value) => String(value || "").trim())
+    .filter(Boolean)
+}
+
+function claimsForJob(claims: any[], job?: any | null) {
+  if (!job) return []
+  const keys = new Set([jobId(job), String(job.woNumber || "")].filter(Boolean))
+  return claims.filter((claim) => isOpenClaim(claim) && claimJobKeys(claim).some((key) => keys.has(key)))
+}
+
+function claimedLineKeys(claims: any[], job?: any | null) {
+  const related = claimsForJob(claims, job)
+  return new Set(related.map((claim) => String(claim.lineKey || "all")))
+}
+
+function remainingExpenseLines(job: any | null, claims: any[]) {
+  const lines = costLinesFromJob(job)
+  const claimed = claimedLineKeys(claims, job)
+  if (claimed.has("all")) return []
+  if (!lines.length) return []
+  return lines
+    .map((line, index) => ({ ...line, key: String(index) }))
+    .filter((line) => !claimed.has(line.key))
+}
+
+function jobStillClaimable(job: any, claims: any[]) {
+  const claimed = claimedLineKeys(claims, job)
+  if (claimed.has("all")) return false
+  const lines = costLinesFromJob(job)
+  if (!lines.length) return claimed.size === 0
+  return remainingExpenseLines(job, claims).length > 0
+}
+
 function unwrapWorkOrder(payload: any) {
   const row = payload?.data || payload
   if (!row || typeof row !== "object") return null
@@ -196,20 +234,28 @@ export default function EngineerExpensesPage() {
   })
 
   const selectedJob = useMemo(() => findJob(jobs, form.woId), [jobs, form.woId])
-  const expenseLines = useMemo(() => costLinesFromJob(selectedJob), [selectedJob])
+  const expenseLines = useMemo(
+    () => remainingExpenseLines(selectedJob, claims),
+    [selectedJob, claims],
+  )
   const sortedJobs = useMemo(() => {
-    return [...jobs].sort((a, b) => jobAmount(b) - jobAmount(a))
-  }, [jobs])
+    return jobs
+      .filter((job) => jobStillClaimable(job, claims))
+      .sort((a, b) => jobAmount(b) - jobAmount(a))
+  }, [jobs, claims])
 
   const load = (silent = false) => {
     if (!silent) setLoading(true)
     Promise.all([
-      engineeringApi.getExpenses().catch(() => ({ data: [] })),
+      engineeringApi.getExpenses(),
       engineeringApi.getWorkOrders({ filter: "mine", compact: true }).catch(() => ({ data: [] })),
     ])
       .then(([claimRes, jobRes]) => {
         setClaims(asList(claimRes))
         setJobs(asList(jobRes))
+      })
+      .catch((error) => {
+        if (!silent) window.alert(error?.message || "Could not load expenses")
       })
       .finally(() => {
         if (!silent) setLoading(false)
@@ -221,6 +267,12 @@ export default function EngineerExpensesPage() {
     const timer = window.setInterval(() => load(true), 15000)
     return () => window.clearInterval(timer)
   }, [])
+
+  useEffect(() => {
+    if (form.woId && !sortedJobs.some((job) => jobId(job) === form.woId)) {
+      setForm({ woId: "", lineKey: "0", purpose: "", description: "", amount: "" })
+    }
+  }, [form.woId, sortedJobs])
 
   const mergeJob = (detail: any) => {
     const id = jobId(detail)
@@ -240,8 +292,8 @@ export default function EngineerExpensesPage() {
       return
     }
     const listed = jobOverride || findJob(jobs, woId)
-    const listedLines = costLinesFromJob(listed)
-    const nextLine = lineKey ?? (listedLines.length > 1 ? "all" : "0")
+    const listedLines = remainingExpenseLines(listed, claims)
+    const nextLine = lineKey ?? (listedLines.length > 1 ? "all" : listedLines[0]?.key || "0")
     setForm({
       woId,
       lineKey: nextLine,
@@ -255,8 +307,8 @@ export default function EngineerExpensesPage() {
       const detail = unwrapWorkOrder(res)
       if (!detail) return
       mergeJob(detail)
-      const detailLines = costLinesFromJob(detail)
-      const detailLine = lineKey ?? (detailLines.length > 1 ? "all" : "0")
+      const detailLines = remainingExpenseLines(detail, claims)
+      const detailLine = lineKey ?? (detailLines.length > 1 ? "all" : detailLines[0]?.key || "0")
       setForm({
         woId,
         lineKey: detailLine,
@@ -293,13 +345,23 @@ export default function EngineerExpensesPage() {
     }
     setSaving(true)
     try {
-      await engineeringApi.createExpense({
+      const created = await engineeringApi.createExpense({
         purpose,
         items: [{ description, amount: parseMoney(amount) }],
         woId: form.woId,
+        woNumber: String(job.woNumber || "").trim() || undefined,
+        lineKey: form.lineKey || "all",
       })
+      const createdClaim = (created as any)?.data || created
+      if (createdClaim && typeof createdClaim === "object") {
+        setClaims((prev) => {
+          const id = String(createdClaim._id || createdClaim.claimNumber || "")
+          if (id && prev.some((row) => String(row._id || row.claimNumber) === id)) return prev
+          return [createdClaim, ...prev]
+        })
+      }
       setForm({ woId: "", lineKey: "0", purpose: "", description: "", amount: "" })
-      load()
+      load(true)
     } catch (error: any) {
       window.alert(error?.message || "Could not submit claim")
     } finally {
@@ -313,7 +375,7 @@ export default function EngineerExpensesPage() {
     <EngineerPage>
       <EngineerHeader
         title="Expenses"
-        description="Pick one of your work orders. Purpose, reason, and amount fill from that job. Admin can mark it paid, and this list updates."
+        description="Claim each work-order expense once. Submitted claims show in Expense history and switch to paid when Accounts marks them paid."
       />
 
       <Card>
@@ -341,7 +403,9 @@ export default function EngineerExpensesPage() {
             </select>
             {sortedJobs.length === 0 ? (
               <p className="mt-1 text-xs text-muted-foreground">
-                Only your assigned work orders appear here.
+                {jobs.length
+                  ? "Every expense on your work orders has already been claimed."
+                  : "Only your assigned work orders appear here."}
               </p>
             ) : null}
           </div>
@@ -354,14 +418,14 @@ export default function EngineerExpensesPage() {
                 value={form.lineKey}
                 onChange={(e) => void applyJob(form.woId, e.target.value, selectedJob)}
               >
-                {expenseLines.length > 1 ? (
+                {expenseLines.length > 1 && claimedLineKeys(claims, selectedJob).size === 0 ? (
                   <option value="all">
                     All job costs · {expenseLines.reduce((sum, line) => sum + line.amount, 0).toLocaleString()}
                   </option>
                 ) : null}
-                {expenseLines.map((line, index) => (
-                  <option key={`${line.purpose}-${index}`} value={String(index)}>
-                    {(line.purpose || `Expense ${index + 1}`) +
+                {expenseLines.map((line) => (
+                  <option key={`${line.purpose}-${line.key}`} value={line.key}>
+                    {(line.purpose || `Expense ${Number(line.key) + 1}`) +
                       (line.amount ? ` · ${line.amount.toLocaleString()}` : "")}
                   </option>
                 ))}
@@ -454,9 +518,7 @@ export default function EngineerExpensesPage() {
                       </td>
                       <td className="px-4 py-3">{Number(claim.totalAmount || 0).toLocaleString()}</td>
                       <td className="px-4 py-3">
-                        <Badge variant="outline" className="capitalize">
-                          {claimStatusLabel(claim.status)}
-                        </Badge>
+                        <EngineerStatusBadge status={claimStatusLabel(claim.status)} />
                       </td>
                     </tr>
                   ))
@@ -464,6 +526,37 @@ export default function EngineerExpensesPage() {
               </tbody>
             </table>
           </DesktopTableShell>
+          <MobileCardList label="Expense history">
+            {claims.length === 0 ? (
+              <li className="px-4 py-10 text-center text-sm text-muted-foreground">
+                No expense history yet.
+              </li>
+            ) : (
+              claims.map((claim) => (
+                <MobileCard key={claim._id || claim.claimNumber}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="font-medium">{claim.purpose || claim.claimNumber}</p>
+                      {Array.isArray(claim.items) && claim.items[0]?.description ? (
+                        <p className="text-xs text-muted-foreground">{claim.items[0].description}</p>
+                      ) : null}
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {claim.createdAt || claim.submittedAt
+                          ? new Date(claim.createdAt || claim.submittedAt).toLocaleDateString()
+                          : "—"}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="tabular-nums font-medium">{Number(claim.totalAmount || 0).toLocaleString()}</p>
+                      <div className="mt-1 flex justify-end">
+                        <EngineerStatusBadge status={claimStatusLabel(claim.status)} />
+                      </div>
+                    </div>
+                  </div>
+                </MobileCard>
+              ))
+            )}
+          </MobileCardList>
         </CardContent>
       </Card>
     </EngineerPage>

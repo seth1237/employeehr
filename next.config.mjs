@@ -6,11 +6,15 @@ const nextConfig = {
     ignoreBuildErrors: true,
   },
   productionBrowserSourceMaps: false,
+  eslint: {
+    ignoreDuringBuilds: true,
+  },
   experimental: {
-    // Custom webpack() below would otherwise disable the build worker (Next default).
-    webpackBuildWorker: true,
+    // A second webpack process gets SIGKILL on this 4GB VPS (swap is already full).
+    webpackBuildWorker: false,
     webpackMemoryOptimizations: true,
     cpus: 1,
+    workerThreads: false,
   },
   images: {
     unoptimized: true,

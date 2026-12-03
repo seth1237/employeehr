@@ -6,6 +6,7 @@ import { PoolMember } from "../models/PoolMember"
 import { SurveyResponse } from "../models/SurveyResponse"
 import { Company } from "../models/Company"
 import crypto from "crypto"
+import { companyAppOrigin } from "../lib/hostOrigins"
 
 export class FeedbackSurveyController {
     /**
@@ -135,7 +136,7 @@ export class FeedbackSurveyController {
                         total_members: totalMembers,
                         total_responses: totalResponses,
                         public_link: pool.public_link_token
-                            ? `${process.env.FRONTEND_URL}/feedback/${companySlug}/${pool._id}?token=${pool.public_link_token}`
+                            ? `${companyAppOrigin(req, company)}/feedback/${companySlug}/${pool._id}?token=${pool.public_link_token}`
                             : null,
                     }
                 })
@@ -349,7 +350,7 @@ export class FeedbackSurveyController {
             // Generate public link
             const company = await Company.findOne({ _id: org_id })
             const companySlug = company?.slug || 'company'
-            const baseUrl = process.env.FRONTEND_URL || 'http://localhost:3000'
+            const baseUrl = companyAppOrigin(req, company)
             const publicLink = `${baseUrl}/feedback/${companySlug}/${pool._id}?token=${public_link_token}`
 
             res.status(201).json({
@@ -407,7 +408,7 @@ export class FeedbackSurveyController {
             // Generate public link
             const company = await Company.findOne({ _id: org_id })
             const companySlug = company?.slug || 'company'
-            const baseUrl = process.env.FRONTEND_URL || 'http://localhost:3000'
+            const baseUrl = companyAppOrigin(req, company)
             const publicLink = `${baseUrl}/feedback/${companySlug}/${poolId}?token=${pool.public_link_token}`
 
             res.status(200).json({
@@ -529,7 +530,7 @@ export class FeedbackSurveyController {
             // Generate public link
             const company = await Company.findOne({ _id: org_id })
             const companySlug = company?.slug || 'company'
-            const baseUrl = process.env.FRONTEND_URL || 'http://localhost:3000'
+            const baseUrl = companyAppOrigin(req, company)
             const publicLink = pool.public_link_token
                 ? `${baseUrl}/feedback/${companySlug}/${poolId}?token=${pool.public_link_token}`
                 : null
@@ -1042,7 +1043,7 @@ export class FeedbackSurveyController {
 
             // Get company slug for URL
             const company = await Company.findOne({ org_id })
-            const publicUrl = `${process.env.FRONTEND_URL}/feedback/${company?.slug || 'company'}/survey/${survey.public_token}`
+            const publicUrl = `${companyAppOrigin(req, company)}/feedback/${company?.slug || 'company'}/survey/${survey.public_token}`
 
             res.status(200).json({
                 success: true,

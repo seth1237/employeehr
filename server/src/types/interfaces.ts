@@ -93,6 +93,7 @@ export interface ICompany {
   industry: string;
   employeeCount: number;
   logo?: string;
+  customDomain?: string;
   country?: string;
   state?: string;
   city?: string;

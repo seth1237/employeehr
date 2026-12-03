@@ -4,11 +4,13 @@ import JobApplication from "../models/JobApplication"
 import Job from "../models/Job"
 import JobAnalytics from "../models/JobAnalytics"
 import { User } from "../models/User"
+import { Company } from "../models/Company"
 import EmailService from "../services/email.service"
 import { enrollHiredApplication } from "./onboardingController"
 import path from "path"
 import fs from "fs"
 import { JOB_APPLICATION_MAX_FILE_BYTES } from "../lib/publicSite"
+import { companyAppOrigin } from "../lib/hostOrigins"
 
 export class JobApplicationController {
   // PUBLIC: Submit application
@@ -131,7 +133,8 @@ export class JobApplicationController {
       // Send notification to HR
       const hrUsers = await User.find({ org_id: job.org_id, role: { $in: ["company_admin", "hr"] } })
       if (hrUsers.length > 0) {
-        const applicationLink = `${process.env.FRONTEND_URL || "https://www.elevatehub.co.ke"}/admin/applications/${application._id}`
+        const company = await Company.findById(job.org_id).select("customDomain").lean()
+        const applicationLink = `${companyAppOrigin(req, company)}/admin/applications/${application._id}`
         hrUsers.forEach((hr) => {
           EmailService.sendApplicationNotificationToHR(
             hr.email,

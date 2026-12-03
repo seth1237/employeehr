@@ -1,6 +1,12 @@
 import type { Response } from "express"
 import { AuthService } from "../services/authService"
 import type { AuthenticatedRequest } from "../middleware/auth"
+import {
+  companyAppOrigin,
+  findCompanyByRequestHost,
+  hostnameOf,
+  isPlatformHost,
+} from "../lib/hostOrigins"
 
 export class AuthController {
   private static isLocalRequestHost(value: string) {
@@ -105,6 +111,48 @@ export class AuthController {
     }
   }
 
+  private static async expectedOrgIdForHost(req: AuthenticatedRequest) {
+    const company = await findCompanyByRequestHost(req)
+    return company ? String(company._id) : undefined
+  }
+
+  static async getHostSite(req: AuthenticatedRequest, res: Response) {
+    try {
+      const requested = hostnameOf(String(req.query.host || req.get("origin") || req.get("host") || ""))
+      if (!requested || isPlatformHost(requested)) {
+        return res.json({
+          success: true,
+          data: { platform: true, host: requested, origin: companyAppOrigin(req) },
+        })
+      }
+      const company = await findCompanyByRequestHost(req)
+      return res.json({
+        success: true,
+        data: {
+          platform: false,
+          host: requested,
+          origin: companyAppOrigin(req, company),
+          company: company
+            ? {
+                _id: String(company._id),
+                name: company.name,
+                slug: company.slug,
+                logo: company.logo,
+                primaryColor: company.primaryColor,
+                customDomain: company.customDomain,
+              }
+            : null,
+        },
+      })
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: "Failed to resolve host",
+        error: error instanceof Error ? error.message : "Unknown error",
+      })
+    }
+  }
+
   static async login(req: AuthenticatedRequest, res: Response) {
     try {
       const { email, password } = req.body
@@ -118,6 +166,7 @@ export class AuthController {
 
       const result = await AuthService.login(email, password, {
         requireOtp: AuthController.shouldRequireLoginOtp(req),
+        expectedOrgId: await AuthController.expectedOrgIdForHost(req),
       })
       const status = result.success
         ? 200
@@ -211,7 +260,13 @@ export class AuthController {
         })
       }
 
-      const result = await AuthService.verifyLoginOtp(email, otp, challengeId, loginType)
+      const result = await AuthService.verifyLoginOtp(
+        email,
+        otp,
+        challengeId,
+        loginType,
+        await AuthController.expectedOrgIdForHost(req),
+      )
       res.status(result.success ? 200 : 401).json(result)
     } catch (error) {
       res.status(500).json({ success: false, message: "Failed", error: error instanceof Error ? error.message : "Unknown error" })
@@ -279,6 +334,7 @@ export class AuthController {
 
       const result = await AuthService.companyLogin(slug, email, password, {
         requireOtp: AuthController.shouldRequireLoginOtp(req),
+        expectedOrgId: await AuthController.expectedOrgIdForHost(req),
       })
       res.status(result.success ? 200 : 401).json(result)
     } catch (error) {
@@ -327,6 +383,7 @@ export class AuthController {
 
       const result = await AuthService.employeeIdLogin(employee_id, password, {
         requireOtp: AuthController.shouldRequireLoginOtp(req),
+        expectedOrgId: await AuthController.expectedOrgIdForHost(req),
       })
       res.status(result.success ? 200 : 401).json(result)
     } catch (error) {

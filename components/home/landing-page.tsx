@@ -1,16 +1,9 @@
-import { Tinos } from "next/font/google"
 import Link from "next/link"
 import { Hero } from "@/components/home/hero"
 import { AppIcon } from "@/components/home/landing-icons"
 import { CASES, LOGIN_HREF, MODULES, NAV, SIGNUP_HREF, STEPS } from "@/lib/landing/site"
+import { tinos } from "@/app/fonts"
 import "./landing.css"
-
-const tinos = Tinos({
-  subsets: ["latin"],
-  weight: "400",
-  variable: "--font-serif",
-  display: "swap",
-})
 
 export function LandingPage() {
   return (

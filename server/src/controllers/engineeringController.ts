@@ -1716,7 +1716,7 @@ export class EngineeringController {
           .lean(),
         StockExpenseClaim.find({ org_id, source: "engineer" })
           .sort({ createdAt: -1 })
-          .limit(100)
+          .limit(500)
           .lean(),
         User.find({ org_id, role: technicalServiceRoleQuery })
           .select("firstName lastName email")
@@ -1813,7 +1813,7 @@ export class EngineeringController {
       const expenseByStatus: Record<string, { status: string; amount: number; count: number }> = {};
       const expenseByPurpose: Record<string, { purpose: string; amount: number; count: number }> = {};
       for (const row of periodExpenses) {
-        const status = String(row.status || "submitted");
+        const status = String(row.status || "submitted") === "reimbursed" ? "paid" : String(row.status || "submitted");
         if (!expenseByStatus[status]) expenseByStatus[status] = { status, amount: 0, count: 0 };
         expenseByStatus[status].amount += Number(row.totalAmount || 0);
         expenseByStatus[status].count += 1;
@@ -1872,7 +1872,7 @@ export class EngineeringController {
           liveJobs,
           activity,
           pendingInstallations: pending,
-          expenses: periodExpenses.slice(0, 50),
+          expenses: periodExpenses.slice(0, 200),
         },
       });
     } catch (error: any) {
@@ -1942,7 +1942,7 @@ export class EngineeringController {
             engineer: row.employeeName,
             purpose: row.purpose,
             amount: Number(row.totalAmount || 0),
-            status: row.status,
+            status: row.status === "reimbursed" ? "paid" : row.status,
             date: row.submittedAt || row.createdAt,
             woId: row.woId || "",
           })),
@@ -1973,18 +1973,70 @@ export class EngineeringController {
       if (!org_id || !userId) {
         return res.status(401).json({ success: false, message: "Unauthorized" });
       }
-      const data = await StockExpenseClaim.find({
-        org_id,
-        $or: [{ employeeId: userId }, { source: "engineer" }],
-      })
+      const data = await StockExpenseClaim.find({ org_id, employeeId: userId })
         .sort({ createdAt: -1 })
         .lean();
-      const mine = data.filter(
-        (row) => String(row.employeeId) === userId || row.source === "engineer",
-      );
-      return res.status(200).json({ success: true, data: mine.filter((row) => String(row.employeeId) === userId) });
+      return res.status(200).json({ success: true, data });
     } catch (error: any) {
       return res.status(500).json({ success: false, message: error.message });
+    }
+  }
+
+  static async createMyExpenseClaim(req: AuthenticatedRequest, res: Response) {
+    try {
+      const org_id = req.user?.org_id;
+      const userId = String(req.user?.userId || "");
+      if (!org_id || !userId) {
+        return res.status(401).json({ success: false, message: "Unauthorized" });
+      }
+      const { items, purpose, receiptNote, woId } = req.body || {};
+      if (!Array.isArray(items) || !items.length || !String(purpose || "").trim()) {
+        return res.status(400).json({
+          success: false,
+          message: "Purpose and at least one expense line are required",
+        });
+      }
+      const me = await User.findById(userId).select("firstName lastName email").lean();
+      const employeeName = displayName(me) || String(req.user?.email || "Engineer");
+      const lineItems = items.map((item: any) => ({
+        description: String(item.description || "").trim(),
+        amount: Number(item.amount || 0),
+        category: item.category ? String(item.category) : undefined,
+      }));
+      const totalAmount = lineItems.reduce((sum: number, item: any) => sum + Number(item.amount || 0), 0);
+      if (totalAmount <= 0) {
+        return res.status(400).json({ success: false, message: "Claim amount must be greater than zero" });
+      }
+      const claim = await StockExpenseClaim.create({
+        org_id,
+        claimNumber: `CLM-${Date.now().toString().slice(-8)}`,
+        employeeId: userId,
+        employeeName,
+        items: lineItems,
+        totalAmount: Number(totalAmount.toFixed(2)),
+        purpose: String(purpose).trim(),
+        receiptNote: receiptNote ? String(receiptNote).trim() : undefined,
+        status: "submitted",
+        submittedAt: new Date(),
+        source: "engineer",
+        woId: woId ? String(woId) : undefined,
+      });
+      void notifyTechnicalService({
+        org_id,
+        type: "expenseUpdates",
+        actorId: userId,
+        userIds: [],
+        title: "Expense claim submitted",
+        message: `${claim.employeeName} submitted ${claim.claimNumber} · ${claim.purpose} · ${Number(claim.totalAmount || 0).toLocaleString()}`,
+        related_entity_type: "expense_claim",
+        related_entity_id: String(claim._id),
+      }).catch(() => undefined);
+      return res.status(201).json({ success: true, data: claim });
+    } catch (error: any) {
+      return res.status(500).json({
+        success: false,
+        message: error.message || "Failed to submit expense claim",
+      });
     }
   }
 

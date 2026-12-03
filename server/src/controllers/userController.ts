@@ -3,6 +3,7 @@ import { UserService } from "../services/userService"
 import { AuthService } from "../services/authService"
 import type { AuthenticatedRequest } from "../middleware/auth"
 import { User } from "../models/User"
+import { publicAppOrigin } from "../lib/hostOrigins"
 
 export class UserController {
   private static buildBaseUrl(req: AuthenticatedRequest) {
@@ -155,6 +156,7 @@ export class UserController {
       const result = await AuthService.createEmployee(req.org_id, {
         ...req.body,
         inviter_name: inviterName,
+        loginOrigin: publicAppOrigin(req),
       })
       res.status(result.success ? 201 : 400).json(result)
     } catch (error) {

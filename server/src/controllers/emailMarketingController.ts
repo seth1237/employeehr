@@ -34,6 +34,7 @@ import {
   type EmailBlock,
   type MarketingBranding,
 } from "../lib/marketing-email"
+import { companyAppOrigin } from "../lib/hostOrigins"
 
 const TRANSPARENT_GIF = Buffer.from(
   "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
@@ -500,7 +501,7 @@ export class EmailMarketingController {
       console.error("[EmailMarketing] click tracking failed", error)
     }
     if (!target || !/^https?:\/\//i.test(target)) {
-      return res.redirect(302, "https://elevatehub.co.ke")
+      return res.redirect(302, companyAppOrigin(req))
     }
     return res.redirect(302, target)
   }

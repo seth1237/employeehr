@@ -239,6 +239,8 @@ const client = new ApiClient();
 
 // Authentication API
 export const authApi = {
+  getHostSite: () => client.get<any>("/api/auth/site"),
+
   login: (data: LoginRequest) =>
     client.post<LoginResponse>("/api/auth/login", data),
 
@@ -553,6 +555,7 @@ export const companyApi = {
     navigationAnimation?: string;
     themePreset?: string;
     salesNightOutAmount?: number;
+    customDomain?: string;
   }) => {
     clearCachedRequest("company:branding")
     invalidateCatalogueHttpCache("branding")
@@ -610,6 +613,8 @@ export const companyApi = {
       if (data.themePreset) formData.append("themePreset", data.themePreset);
       if (data.salesNightOutAmount !== undefined)
         formData.append("salesNightOutAmount", String(data.salesNightOutAmount));
+      if (data.customDomain !== undefined)
+        formData.append("customDomain", data.customDomain);
 
       const headers: Record<string, string> = {};
       if (token) headers["Authorization"] = `Bearer ${token}`;
@@ -672,6 +677,7 @@ export const companyApi = {
       navigationAnimation: data.navigationAnimation,
       themePreset: data.themePreset,
       salesNightOutAmount: data.salesNightOutAmount,
+      customDomain: data.customDomain,
     });
   },
 
@@ -2205,6 +2211,12 @@ export const engineeringApi = {
     ),
   createContract: (data: any) => client.post<any>("/api/engineering/contracts", data),
   getExpenses: () => client.get<any[]>("/api/engineering/expenses"),
+  createExpense: (data: {
+    purpose: string
+    items: { description: string; amount: number; category?: string }[]
+    woId?: string
+    receiptNote?: string
+  }) => client.post<any>("/api/engineering/expenses", data),
   getToolRequests: () => client.get<any[]>("/api/engineering/tools"),
   createToolRequest: (data: {
     itemName: string

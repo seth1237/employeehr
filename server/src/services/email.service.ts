@@ -11,6 +11,7 @@ import {
   renderInfoPanel,
   renderPrimaryButton,
 } from "../lib/email-templates";
+import { companyAppOrigin, companyIconUrl } from "../lib/hostOrigins";
 
 interface EmailOptions {
   to: string;
@@ -137,11 +138,8 @@ class EmailService {
     const secondaryColor = (company as any)?.secondaryColor || "#14b8a6";
     let logo = (company as any)?.logo || "";
 
-    // If logo is relative (stored like /logo.png), turn into absolute using FRONTEND_URL
     if (logo && !/^https?:\/\//i.test(logo)) {
-      const base = String(
-        process.env.FRONTEND_URL || "https://hr.codewithseth.co.ke",
-      ).replace(/\/$/, "");
+      const base = companyAppOrigin(undefined, company);
       if (!logo.startsWith("/")) logo = `/${logo}`;
       logo = `${base}${logo}`;
     }
@@ -156,10 +154,10 @@ class EmailService {
     companyName: string,
     companyId?: string,
   ): Promise<boolean> {
-    const { primaryColor, logo } = await this.resolveBranding(companyId);
+    const { primaryColor, logo, company } = await this.resolveBranding(companyId);
     const logoUrl =
       logo ||
-      `${process.env.FRONTEND_URL || "https://hr.codewithseth.co.ke"}/icon.svg`;
+      companyIconUrl(company);
 
     const html = renderCompanyBrandedEmail({
       title: `Application received — ${jobTitle}`,
@@ -196,10 +194,10 @@ class EmailService {
     applicationLink: string,
     companyId?: string,
   ): Promise<boolean> {
-    const { primaryColor, logo } = await this.resolveBranding(companyId);
+    const { primaryColor, logo, company } = await this.resolveBranding(companyId);
     const logoUrl =
       logo ||
-      `${process.env.FRONTEND_URL || "https://hr.codewithseth.co.ke"}/icon.svg`;
+      companyIconUrl(company);
 
     const html = renderCompanyBrandedEmail({
       title: `New application — ${jobTitle}`,
@@ -280,10 +278,10 @@ class EmailService {
     body: string,
     companyId?: string,
   ): Promise<boolean> {
-    const { primaryColor, logo } = await this.resolveBranding(companyId);
+    const { primaryColor, logo, company } = await this.resolveBranding(companyId);
     const logoUrl =
       logo ||
-      `${process.env.FRONTEND_URL || "https://hr.codewithseth.co.ke"}/icon.svg`;
+      companyIconUrl(company);
     const bodyFormatted = String(body || "")
       .trim()
       .replace(/\n/g, "<br />");
@@ -312,12 +310,12 @@ class EmailService {
     invitedByName: string,
     companyId?: string,
   ): Promise<boolean> {
-    const { primaryColor, logo } = await this.resolveBranding(companyId);
+    const { primaryColor, logo, company } = await this.resolveBranding(companyId);
     const html = platformInvitationEmail({
       companyName,
       inviteLink,
       invitedByName,
-      logoUrl: logo || `${process.env.FRONTEND_URL || "https://hr.codewithseth.co.ke"}/icon.svg`,
+      logoUrl: logo || companyIconUrl(company),
       accentColor: primaryColor,
     });
 

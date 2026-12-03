@@ -3,9 +3,10 @@
 
 const DEFAULT_LOCAL = "http://localhost:5010"
 const DEFAULT_PROD = "https://backend.codewithseth.co.ke"
-const FRONTEND_HOSTS = new Set([
+const KNOWN_FRONTEND_HOSTS = new Set([
   "elevatehub.co.ke",
   "www.elevatehub.co.ke",
+  "hr.codewithseth.co.ke",
   "employeehr-zeta.vercel.app",
 ])
 
@@ -13,9 +14,10 @@ function normalizeUrl(value?: string) {
   return String(value || "").trim().replace(/\/$/, "")
 }
 
-function isFrontendHost(host?: string) {
+function isKnownFrontendHost(host?: string) {
   const value = String(host || "").toLowerCase()
-  return FRONTEND_HOSTS.has(value) || value.endsWith(".elevatehub.co.ke")
+  if (!value) return false
+  return KNOWN_FRONTEND_HOSTS.has(value) || value.endsWith(".elevatehub.co.ke")
 }
 
 function isLocalHost(host?: string) {
@@ -27,8 +29,11 @@ function isUsableApiUrl(value: string, appHost?: string) {
   try {
     const url = new URL(value)
     const host = url.hostname
-    if (isFrontendHost(host)) return false
+    if (isKnownFrontendHost(host)) return false
     if (isLocalHost(host) && !isLocalHost(appHost)) return false
+    if (appHost && host === appHost && !isLocalHost(host)) {
+      return url.protocol === "http:" || url.protocol === "https:"
+    }
     return url.protocol === "http:" || url.protocol === "https:"
   } catch {
     return false
@@ -43,16 +48,15 @@ export function getApiUrl() {
     if (isLocalHost(appHost)) {
       return isUsableApiUrl(envUrl, appHost) ? envUrl : DEFAULT_LOCAL
     }
-    // Deployed Elevate frontend must always hit the live API, even if
-    // NEXT_PUBLIC_API_URL was baked as localhost during the Vercel build.
-    if (isFrontendHost(appHost)) return DEFAULT_PROD
+    // Any hosted frontend (ElevateHub or a client domain) talks to the shared API
+    // unless NEXT_PUBLIC_API_URL points at a real API host.
     if (isUsableApiUrl(envUrl, appHost)) return envUrl
     return DEFAULT_PROD
   }
 
   const onVercel = Boolean(process.env.VERCEL)
   if (onVercel || process.env.NODE_ENV === "production") {
-    if (isUsableApiUrl(envUrl, "www.elevatehub.co.ke")) return envUrl
+    if (isUsableApiUrl(envUrl)) return envUrl
     return DEFAULT_PROD
   }
 
@@ -67,7 +71,8 @@ export function rewriteApiUrl(input: string) {
     const url = new URL(input)
     const appHost = typeof window !== "undefined" ? window.location.hostname : ""
     const shouldRewrite =
-      isFrontendHost(url.hostname) ||
+      isKnownFrontendHost(url.hostname) ||
+      (Boolean(appHost) && url.hostname === appHost && !isLocalHost(appHost)) ||
       (isLocalHost(url.hostname) && !isLocalHost(appHost))
     if (shouldRewrite) {
       return `${getApiUrl()}${url.pathname}${url.search}`

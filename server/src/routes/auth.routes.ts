@@ -17,6 +17,7 @@ import {
 const router = Router()
 
 // Public routes
+router.get("/site", AuthController.getHostSite)
 router.post("/register-company", authLimiter, validateRequest(registerCompanySchema), AuthController.registerCompany)
 router.post("/login", authLimiter, validateRequest(loginSchema), AuthController.login)
 router.post("/company-login", authLimiter, validateRequest(companyLoginSchema), AuthController.companyLogin)

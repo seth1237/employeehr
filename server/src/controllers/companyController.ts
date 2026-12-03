@@ -11,6 +11,10 @@ import {
 } from "../services/companyDocumentSettings.service";
 import { resolveEnabledAdminSections } from "../lib/enabledPages";
 import { ON_THE_GO_PAGES } from "../lib/onTheGo";
+import {
+  normalizeCustomDomain,
+  refreshCompanyOriginCache,
+} from "../lib/hostOrigins";
 
 const ADMIN_SECTION_OPTIONS = [
   "CORE",
@@ -916,7 +920,7 @@ export class CompanyController {
           .json({ success: false, message: "Organization context required" });
       }
       const company = await Company.findById(req.org_id).select(
-        "logo primaryColor secondaryColor accentColor backgroundColor textColor borderRadius fontFamily buttonStyle glassEnabled glassOpacity glassBlur glassTint buttonShadow hoverAnimation buttonGradient glowEffect transparency rippleEffect animationSpeed cardStyle sidebarStyle borderStyle cornerStyle pageBackground iconStyle buttonSize buttonPadding navigationAnimation themePreset name slug email phone website instagram facebook linkedin city state country salesNightOutAmount",
+        "logo customDomain primaryColor secondaryColor accentColor backgroundColor textColor borderRadius fontFamily buttonStyle glassEnabled glassOpacity glassBlur glassTint buttonShadow hoverAnimation buttonGradient glowEffect transparency rippleEffect animationSpeed cardStyle sidebarStyle borderStyle cornerStyle pageBackground iconStyle buttonSize buttonPadding navigationAnimation themePreset name slug email phone website instagram facebook linkedin city state country salesNightOutAmount",
       );
       if (!company)
         return res
@@ -987,6 +991,7 @@ export class CompanyController {
         navigationAnimation,
         themePreset,
         salesNightOutAmount,
+        customDomain,
       } = req.body;
       const updateFields: any = {};
 
@@ -1037,6 +1042,24 @@ export class CompanyController {
         const amount = Number(salesNightOutAmount)
         updateFields.salesNightOutAmount = Number.isFinite(amount) ? Math.max(0, amount) : 3000
       }
+      if (customDomain !== undefined) {
+        const normalized = normalizeCustomDomain(customDomain)
+        if (normalized) {
+          const taken = await Company.findOne({
+            customDomain: normalized,
+            _id: { $ne: req.org_id },
+          }).select("_id")
+          if (taken) {
+            return res.status(400).json({
+              success: false,
+              message: "That domain is already assigned to another company",
+            })
+          }
+          updateFields.customDomain = normalized
+        } else {
+          updateFields.customDomain = null
+        }
+      }
 
       // Handle logo upload or URL (accept both logoUrl and logo fields)
       if (req.file) {
@@ -1052,7 +1075,7 @@ export class CompanyController {
         { $set: updateFields },
         { new: true, runValidators: true },
       ).select(
-        "logo primaryColor secondaryColor accentColor backgroundColor textColor borderRadius fontFamily buttonStyle glassEnabled glassOpacity glassBlur glassTint buttonShadow hoverAnimation buttonGradient glowEffect transparency rippleEffect animationSpeed cardStyle sidebarStyle borderStyle cornerStyle pageBackground iconStyle buttonSize buttonPadding navigationAnimation themePreset name slug email phone website instagram facebook linkedin city state country salesNightOutAmount",
+        "logo customDomain primaryColor secondaryColor accentColor backgroundColor textColor borderRadius fontFamily buttonStyle glassEnabled glassOpacity glassBlur glassTint buttonShadow hoverAnimation buttonGradient glowEffect transparency rippleEffect animationSpeed cardStyle sidebarStyle borderStyle cornerStyle pageBackground iconStyle buttonSize buttonPadding navigationAnimation themePreset name slug email phone website instagram facebook linkedin city state country salesNightOutAmount",
       );
 
       if (!company) {
@@ -1060,6 +1083,8 @@ export class CompanyController {
           .status(404)
           .json({ success: false, message: "Company not found" });
       }
+
+      refreshCompanyOriginCache()
 
       // Build full logo URL for response
       const baseUrl = buildBaseUrl(req);

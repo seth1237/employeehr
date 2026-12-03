@@ -1,8 +1,15 @@
-export const MACHINE_QR_PUBLIC_ORIGIN = "https://elevatehub.co.ke"
-
 export function machineQrPublicOrigin() {
-  return MACHINE_QR_PUBLIC_ORIGIN
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return window.location.origin.replace(/\/$/, "")
+  }
+  return (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.NEXT_PUBLIC_FRONTEND_URL ||
+    "https://www.elevatehub.co.ke"
+  ).replace(/\/$/, "")
 }
+
+export const MACHINE_QR_PUBLIC_ORIGIN = machineQrPublicOrigin()
 
 export function qrImageUrl(data: string, size = 360) {
   return `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=10&ecc=M&data=${encodeURIComponent(data)}`

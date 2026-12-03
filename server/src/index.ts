@@ -14,6 +14,7 @@ import { sanitizeInput } from "./middleware/sanitization.middleware"
 import { apiLimiter } from "./middleware/rateLimit.middleware"
 import { WebRTCSignalingService } from "./services/webrtcSignaling"
 import { runMigrations } from "./scripts/runMigrations.mjs"
+import { isAllowedOrigin } from "./lib/hostOrigins"
 
 // Routes
 import authRoutes from "./routes/auth.routes"
@@ -117,41 +118,17 @@ app.use('/uploads', (_req, res, next) => {
   next()
 }, express.static(path.join(__dirname, '../uploads')))
 
-const allowedOrigins = [
-  "http://localhost:3000",
-  "http://localhost:3001",
-  "http://localhost:3002",
-  "https://www.elevatehub.co.ke",
-  "https://elevatehub.co.ke",
-  "https://hr.codewithseth.co.ke",
-  "https://tarumed.vercel.app",
-  "https://www.tarumed.vercel.app",
-  "https://tarumed.co.ke",
-  "https://www.tarumed.co.ke",
-  "https://employeehr-zeta.vercel.app",
-];
-
-function isAllowedOrigin(origin?: string) {
-  if (!origin) return true
-  if (allowedOrigins.includes(origin)) return true
-  if (origin.endsWith(".vercel.app")) return true
-  if (process.env.NODE_ENV !== "production") return true
-  const extra = String(process.env.CORS_ORIGINS || "")
-    .split(",")
-    .map((value) => value.trim())
-    .filter(Boolean)
-  return extra.includes(origin)
+function allowCorsOrigin(origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) {
+  void isAllowedOrigin(origin).then((ok) => {
+    callback(null, ok)
+  }).catch(() => callback(null, false))
 }
 
-// Core middleware — explicitly allow specific domains
+// Core middleware — allow platform hosts, CORS_ORIGINS, and company custom domains
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (isAllowedOrigin(origin)) {
-        callback(null, true)
-      } else {
-        callback(new Error("Origin not allowed"))
-      }
+      allowCorsOrigin(origin, callback)
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
@@ -170,11 +147,7 @@ app.use(
 )
 app.options("*", cors({
   origin: (origin, callback) => {
-    if (isAllowedOrigin(origin)) {
-      callback(null, true)
-    } else {
-      callback(new Error("Origin not allowed"))
-    }
+    allowCorsOrigin(origin, callback)
   },
   credentials: true,
 }))

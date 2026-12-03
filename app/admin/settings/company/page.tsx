@@ -20,6 +20,7 @@ import {
   Trash2,
   Building2,
   Banknote,
+  Globe,
 } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import {
@@ -57,6 +58,7 @@ export default function CompanySettingsPage() {
   const [logoFile, setLogoFile] = useState<File | null>(null);
 
   const [name, setName] = useState("");
+  const [customDomain, setCustomDomain] = useState("");
   const [logo, setLogo] = useState<string | undefined>(undefined);
   const [primaryColor, setPrimaryColor] = useState("#2563eb");
   const [secondaryColor, setSecondaryColor] = useState("#059669");
@@ -143,6 +145,7 @@ export default function CompanySettingsPage() {
       const res = await api.company.getBranding();
       if (res?.success && res.data) {
         setName(res.data.name || "");
+        setCustomDomain(res.data.customDomain || "");
         setLogo(res.data.logo);
         setPrimaryColor(res.data.primaryColor || "#2563eb");
         setSecondaryColor(res.data.secondaryColor || "#059669");
@@ -343,6 +346,7 @@ export default function CompanySettingsPage() {
         navigationAnimation,
         themePreset,
         salesNightOutAmount: Number(salesNightOutAmount || 3000),
+        customDomain,
       });
       if (res?.success && res.data) {
         // Confirm data persisted to database
@@ -381,6 +385,7 @@ export default function CompanySettingsPage() {
         );
         setThemePreset(res.data.themePreset || themePreset);
         setSalesNightOutAmount(String(res.data.salesNightOutAmount ?? salesNightOutAmount));
+        setCustomDomain(res.data.customDomain || "");
         // Update logo display with the server response
         setLogo(res.data.logo);
         setLogoFile(null); // Clear file input
@@ -1000,6 +1005,34 @@ export default function CompanySettingsPage() {
                 Please select a country to enable holiday synchronization.
               </p>
             )}
+          </CardContent>
+        </Card>
+
+        <Card className="md:col-span-2 border-2">
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Globe className="w-4 h-4" />
+              Company domain
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              Point a hostname such as <code>erp.yourcompany.com</code> at this app, add
+              that origin to API <code>CORS_ORIGINS</code>, then save it here. Invites,
+              meetings, QR codes, and login then use that domain automatically.
+            </p>
+            <div className="max-w-lg space-y-1.5">
+              <Label htmlFor="custom-domain">Custom hostname</Label>
+              <Input
+                id="custom-domain"
+                placeholder="erp.microvisione.com"
+                value={customDomain}
+                onChange={(event) => setCustomDomain(event.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                No https:// — just the host. Leave blank to keep using the domain you are on now.
+              </p>
+            </div>
           </CardContent>
         </Card>
 

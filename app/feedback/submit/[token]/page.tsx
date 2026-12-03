@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Progress } from '@/components/ui/progress'
 import { CheckCircle2, AlertCircle, Loader2, Users } from 'lucide-react'
+import { getApiUrl } from '@/lib/apiBase'
 
 interface PoolMember {
     employee_id: string
@@ -61,7 +62,7 @@ export default function FeedbackSubmissionPage() {
     const validateToken = async () => {
         try {
             setLoading(true)
-            const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000'
+            const API_URL = getApiUrl()
 
             // Validate token
             const validateRes = await fetch(`${API_URL}/api/feedback-360/public/validate`, {
@@ -115,7 +116,7 @@ export default function FeedbackSubmissionPage() {
         try {
             setSubmitting(true)
             setError(null)
-            const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000'
+            const API_URL = getApiUrl()
 
             const res = await fetch(`${API_URL}/api/feedback-360/public/submit`, {
                 method: 'POST',

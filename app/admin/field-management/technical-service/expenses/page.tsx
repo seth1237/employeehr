@@ -266,7 +266,7 @@ export default function TechnicalServiceExpensesPage() {
                     (finance.byStatus || []).map((row: any) => (
                       <tr key={row.status} className="border-t">
                         <td className="px-4 py-3">
-                          <StatusBadge status={row.status} />
+                          <StatusBadge status={row.status === "reimbursed" ? "paid" : row.status} />
                         </td>
                         <td className="px-4 py-3">{row.count}</td>
                         <td className="px-4 py-3">{money(row.amount)}</td>
@@ -314,7 +314,7 @@ export default function TechnicalServiceExpensesPage() {
                       <td className="px-4 py-3">{row.employeeName}</td>
                       <td className="px-4 py-3">{row.purpose}</td>
                       <td className="px-4 py-3">
-                        <StatusBadge status={row.status} />
+                        <StatusBadge status={row.status === "reimbursed" ? "paid" : row.status} />
                       </td>
                       <td className="px-4 py-3">{money(row.totalAmount)}</td>
                       <td className="px-4 py-3">{whenLabel(row.submittedAt || row.createdAt)}</td>

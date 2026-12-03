@@ -28,6 +28,7 @@ const companySchema = new Schema<ICompany>(
     industry: { type: String, required: true },
     employeeCount: { type: Number, required: true },
     logo: { type: String },
+    customDomain: { type: String, lowercase: true, trim: true, default: null },
     country: { type: String },
     state: { type: String },
     city: { type: String },
@@ -341,6 +342,11 @@ const companySchema = new Schema<ICompany>(
     },
   },
   { timestamps: true },
+);
+
+companySchema.index(
+  { customDomain: 1 },
+  { unique: true, sparse: true, partialFilterExpression: { customDomain: { $type: "string" } } },
 );
 
 export const Company = mongoose.model<ICompany>("Company", companySchema);

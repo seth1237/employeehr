@@ -32,6 +32,12 @@ function employeeKey(user: any) {
   return String(user?._id || user?.id || "").trim()
 }
 
+function claimStatusLabel(status?: string) {
+  const value = String(status || "").toLowerCase()
+  if (value === "reimbursed" || value === "paid") return "paid"
+  return value || "submitted"
+}
+
 function employeeLabel(user: any) {
   return (
     `${user?.firstName || user?.first_name || ""} ${user?.lastName || user?.last_name || ""}`.trim() ||
@@ -197,7 +203,7 @@ function ExpenseClaimsInner() {
       title={engineerView ? "Engineer Expense Claims" : "Expense Claims"}
       description={
         engineerView
-          ? "Field claims from service engineers. Approving and settling posts them as company expenses."
+          ? "Field claims from service engineers. Mark paid to post them as company expenses and update the engineer’s expense history."
           : "Employee expense claims and sales planner budgets. Settling a claim posts it as a company expense."
       }
       onRefresh={() => loadAll({ silent: true })}
@@ -379,7 +385,7 @@ function ExpenseClaimsInner() {
                         ) : null}
                         {claim.source === "engineer" ? (
                           <Badge variant="secondary" className="mt-1 text-[10px]">
-                            Engineer
+                            Engineer{claim.woId ? " · work order" : ""}
                           </Badge>
                         ) : null}
                       </td>
@@ -398,7 +404,9 @@ function ExpenseClaimsInner() {
                         {Number(claim.totalAmount).toFixed(2)}
                       </td>
                       <td className="py-2 px-3">
-                        <Badge variant="outline">{claim.status}</Badge>
+                        <Badge variant="outline" className="capitalize">
+                          {claimStatusLabel(claim.status)}
+                        </Badge>
                       </td>
                       <td className="py-2 px-3 space-x-1">
                         {claim.status === "submitted" ? (
@@ -417,18 +425,24 @@ function ExpenseClaimsInner() {
                             >
                               Reject
                             </Button>
+                            <Button
+                              size="sm"
+                              onClick={() => void updateClaimStatus(claim._id, "paid")}
+                            >
+                              Mark paid
+                            </Button>
                           </>
                         ) : null}
                         {claim.status === "approved" ? (
                           <Button
                             size="sm"
-                            onClick={() => void updateClaimStatus(claim._id, "reimbursed")}
+                            onClick={() => void updateClaimStatus(claim._id, "paid")}
                           >
-                            Settle
+                            Mark paid
                           </Button>
                         ) : null}
-                        {claim.status === "reimbursed" ? (
-                          <span className="text-xs text-muted-foreground">Posted as expense</span>
+                        {claim.status === "reimbursed" || claim.status === "paid" ? (
+                          <span className="text-xs text-muted-foreground">Paid</span>
                         ) : null}
                       </td>
                     </tr>

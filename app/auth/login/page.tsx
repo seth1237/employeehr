@@ -1,7 +1,7 @@
 "use client"
 
 import type React from "react"
-import { Suspense } from "react"
+import { Suspense, useEffect } from "react"
 import { useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
@@ -30,6 +30,23 @@ function LoginContent() {
   const [otpEmail, setOtpEmail] = useState("")
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState("")
+  const [hostCompany, setHostCompany] = useState<{ name?: string; logo?: string } | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    api.auth.getHostSite()
+      .then((res) => {
+        if (cancelled || !res?.success || !res.data?.company) return
+        setHostCompany({
+          name: res.data.company.name,
+          logo: res.data.company.logo,
+        })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // If we have an invite token, show the invitation form
   if (inviteToken && orgId) {
@@ -162,8 +179,17 @@ function LoginContent() {
             Back
           </Link>
         </div>
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Sign in</h1>
-        <p className="mt-1 text-sm text-slate-500">Use your account credentials to continue.</p>
+        {hostCompany?.logo ? (
+          <img src={hostCompany.logo} alt="" className="mb-3 h-10 w-auto object-contain" />
+        ) : null}
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+          {hostCompany?.name ? `Sign in to ${hostCompany.name}` : "Sign in"}
+        </h1>
+        <p className="mt-1 text-sm text-slate-500">
+          {hostCompany?.name
+            ? `This portal is for ${hostCompany.name}. Use your company credentials.`
+            : "Use your account credentials to continue."}
+        </p>
       </div>
 
       <Card className="border-slate-200 bg-white p-6 shadow-sm">
@@ -268,14 +294,16 @@ function LoginContent() {
         </form>
       </Card>
 
-      <Card className="border-slate-200 bg-white p-4 shadow-sm">
-        <p className="text-center text-sm text-slate-500">
-          Don&apos;t have an account?{" "}
-          <Link href="/auth/signup" className="font-medium text-slate-900 hover:underline">
-            Create one now
-          </Link>
-        </p>
-      </Card>
+      {!hostCompany ? (
+        <Card className="border-slate-200 bg-white p-4 shadow-sm">
+          <p className="text-center text-sm text-slate-500">
+            Don&apos;t have an account?{" "}
+            <Link href="/auth/signup" className="font-medium text-slate-900 hover:underline">
+              Create one now
+            </Link>
+          </p>
+        </Card>
+      ) : null}
     </div>
   )
 }

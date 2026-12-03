@@ -5,6 +5,7 @@ import { FeedbackResponse } from "../models/FeedbackResponse"
 import { User } from "../models/User"
 import { Company } from "../models/Company"
 import { AnonymousFeedbackService } from "../services/anonymousFeedbackService"
+import { companyAppOrigin } from "../lib/hostOrigins"
 
 export class AnonymousFeedbackController {
     // ==================== ADMIN ENDPOINTS (Authenticated) ====================
@@ -68,7 +69,7 @@ export class AnonymousFeedbackController {
             const companySlug = company?.slug || 'company'
             
             // Generate public link base URL
-            const baseUrl = process.env.FRONTEND_URL || 'http://localhost:3000'
+            const baseUrl = companyAppOrigin(req, company)
             const publicLinkBase = `${baseUrl}/feedback/${companySlug}/${pool._id}`
 
             // Create pool members with anonymous tokens
@@ -193,7 +194,7 @@ export class AnonymousFeedbackController {
             // Fetch company slug for public links
             const company = await Company.findOne({ _id: org_id })
             const companySlug = company?.slug || 'company'
-            const baseUrl = process.env.FRONTEND_URL || 'http://localhost:3000'
+            const baseUrl = companyAppOrigin(req, company)
             const publicLinkBase = `${baseUrl}/feedback/${companySlug}/${poolId}`
 
             // Add public links to members
@@ -252,7 +253,7 @@ export class AnonymousFeedbackController {
                     org_id
                 )
 
-                const baseUrl = process.env.FRONTEND_URL || "http://localhost:3000"
+                const baseUrl = companyAppOrigin(req, company)
                 const link = `${baseUrl}/feedback/${companySlug}/${poolId}?token=${token}&member=${index + 1}`
 
                 return {

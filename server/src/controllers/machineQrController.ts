@@ -16,15 +16,14 @@ import {
   renderCompanyBrandedEmail,
   renderInfoPanel,
 } from "../lib/email-templates";
+import { companyAppOrigin } from "../lib/hostOrigins";
 
 const REPORT_TYPES = ["service", "breakdown", "product_order"] as const;
 const REPORT_STATUSES = ["open", "in_progress", "closed"] as const;
 const URGENCY = ["low", "normal", "high", "critical"] as const;
 
-const DEPLOYED_QR_ORIGIN = "https://elevatehub.co.ke";
-
-function resolveQrPublicOrigin(_requested?: string, _req?: Request) {
-  return DEPLOYED_QR_ORIGIN;
+function resolveQrPublicOrigin(_requested?: string, req?: Request) {
+  return companyAppOrigin(req);
 }
 
 async function uniqueQrToken() {

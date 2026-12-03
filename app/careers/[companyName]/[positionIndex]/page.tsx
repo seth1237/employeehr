@@ -3,7 +3,6 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { Tinos } from 'next/font/google';
 import { useToast } from '@/hooks/use-toast';
 import API_URL from '@/lib/apiBase';
 import {
@@ -12,14 +11,8 @@ import {
   PUBLIC_SITE_URL,
 } from '@/lib/publicSite';
 import { LOGIN_HREF, NAV, SIGNUP_HREF } from '@/lib/landing/site';
+import { tinos } from '@/app/fonts';
 import '@/components/home/landing.css';
-
-const tinos = Tinos({
-  subsets: ['latin'],
-  weight: '400',
-  variable: '--font-serif',
-  display: 'swap',
-});
 
 interface Job {
   _id: string;

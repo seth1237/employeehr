@@ -11,6 +11,7 @@ import { Label } from '@/components/ui/label'
 import { Loader, Video, Clock, Users, Calendar, CheckCircle } from 'lucide-react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { getApiUrl } from '@/lib/apiBase'
 
 interface Meeting {
   _id: string
@@ -171,7 +172,7 @@ export default function MeetingPage() {
       setLoading(true)
       setError(null)
 
-      const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'https://backend.codewithseth.co.ke'
+      const baseUrl = getApiUrl()
       const url = `${baseUrl}/api/meetings/by-meeting-id/${meetingId}`
 
       const response = await fetch(url, {
@@ -203,7 +204,7 @@ export default function MeetingPage() {
   }
 
   const unlockMeetingPublic = async (pwd: string) => {
-    const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'https://backend.codewithseth.co.ke'
+    const baseUrl = getApiUrl()
     const response = await fetch(`${baseUrl}/api/meetings/by-meeting-id/${meetingId}/unlock`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -234,7 +235,7 @@ export default function MeetingPage() {
         return
       }
 
-      const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'https://backend.codewithseth.co.ke'
+      const baseUrl = getApiUrl()
       const url = `${baseUrl}/api/meetings/by-meeting-id/${meetingId}`
 
       const response = await fetch(url)
@@ -272,7 +273,7 @@ export default function MeetingPage() {
     try {
       const guestId = `guest_${Date.now()}_${Math.random().toString(36).substring(7)}`
       const guestName = `${guestInfo.firstName.trim()} ${guestInfo.lastName.trim()}`
-      const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'https://backend.codewithseth.co.ke'
+      const baseUrl = getApiUrl()
 
       const response = await fetch(
         `${baseUrl}/api/meetings/by-meeting-id/${meetingId}/join`,
@@ -324,7 +325,7 @@ export default function MeetingPage() {
       if (!token) {
         throw new Error('Authentication required to start a meeting')
       }
-      const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'https://backend.codewithseth.co.ke'
+      const baseUrl = getApiUrl()
       const response = await fetch(
         `${baseUrl}/api/meetings/${meetingId}/start`,
         {
@@ -351,7 +352,7 @@ export default function MeetingPage() {
     try {
       setLoadingHistory(true)
       const token = getToken()
-      const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'https://backend.codewithseth.co.ke'
+      const baseUrl = getApiUrl()
       
       // Get all meetings and filter for completed ones related to the current user
       const response = await fetch(`${baseUrl}/api/meetings`, {
@@ -391,7 +392,7 @@ export default function MeetingPage() {
       if (!token) {
         throw new Error('Authentication required to end a meeting')
       }
-      const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'https://backend.codewithseth.co.ke'
+      const baseUrl = getApiUrl()
       const response = await fetch(
         `${baseUrl}/api/meetings/${meetingId}/end`,
         {

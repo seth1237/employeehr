@@ -1,6 +1,7 @@
 import * as webPushNs from "web-push"
 import { PushConfig } from "../models/PushConfig"
 import { PushSubscription } from "../models/PushSubscription"
+import { fallbackAppOrigin } from "./hostOrigins"
 
 const webpush = ((webPushNs as any).default || webPushNs) as typeof import("web-push")
 
@@ -76,7 +77,7 @@ export async function getVapidPublicKey() {
 }
 
 function frontendOrigin() {
-  return String(process.env.FRONTEND_URL || "https://www.elevatehub.co.ke").replace(/\/$/, "")
+  return fallbackAppOrigin()
 }
 
 export function absoluteAppUrl(path?: string) {

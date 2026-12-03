@@ -454,7 +454,7 @@ export function MeetingInterface({
   const trackJoinTime = async () => {
     try {
       const token = localStorage.getItem('token')
-      await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/meetings/${meeting._id}/join`, {
+      await fetch(`${API_URL}/api/meetings/${meeting._id}/join`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -468,7 +468,7 @@ export function MeetingInterface({
   const trackLeaveTime = async () => {
     try {
       const token = localStorage.getItem('token')
-      await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/meetings/${meeting._id}/leave`, {
+      await fetch(`${API_URL}/api/meetings/${meeting._id}/leave`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,

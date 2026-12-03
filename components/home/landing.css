@@ -3,6 +3,7 @@ html:has(.elevate-landing) {
 }
 
 .elevate-landing {
+  --font-serif: "Times New Roman", Times, serif;
   --page: #f1f0f3;
   --ink: #10151d;
   --blue: #296ff0;

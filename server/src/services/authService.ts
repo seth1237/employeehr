@@ -27,6 +27,17 @@ function generateSixDigitOtp() {
 
 type LoginOtpType = "standard" | "company" | "employee"
 
+function hostOrgMismatch(
+  actualOrgId?: string | null,
+  expectedOrgId?: string,
+  role?: string,
+) {
+  if (!expectedOrgId) return null
+  if (role === "super_admin") return null
+  if (String(actualOrgId || "") === String(expectedOrgId)) return null
+  return "This portal is for another company. Sign in from your company domain."
+}
+
 interface LoginOtpChallenge {
   requiresOtp: true
   challengeId: string
@@ -309,7 +320,7 @@ export class AuthService {
   static async login(
     email: string,
     password: string,
-    options?: { requireOtp?: boolean },
+    options?: { requireOtp?: boolean; expectedOrgId?: string },
   ): Promise<IAPIResponse<LoginSuccessPayload | LoginOtpChallenge>> {
     try {
       const user = await User.findOne({ email: email.toLowerCase() })
@@ -343,6 +354,14 @@ export class AuthService {
 
       // Check if company is frozen
       const company = await Company.findById(user.org_id)
+      const hostMismatch = hostOrgMismatch(user.org_id, options?.expectedOrgId, user.role)
+      if (hostMismatch) {
+        console.warn(`[AuthService] Login failed: host company mismatch for ${email.toLowerCase()}`)
+        return {
+          success: false,
+          message: hostMismatch,
+        }
+      }
       if (company?.isFrozen) {
         console.warn(`[AuthService] Login failed: frozen company for ${email.toLowerCase()}`)
         return {
@@ -370,6 +389,7 @@ export class AuthService {
     otp: string,
     challengeId: string,
     loginType: LoginOtpType,
+    expectedOrgId?: string,
   ): Promise<IAPIResponse<LoginSuccessPayload>> {
     try {
       const challenge = await LoginOtp.findOne({
@@ -408,6 +428,14 @@ export class AuthService {
         return {
           success: false,
           message: "Company not found",
+        }
+      }
+
+      const hostMismatch = hostOrgMismatch(user.org_id, expectedOrgId, user.role)
+      if (hostMismatch) {
+        return {
+          success: false,
+          message: hostMismatch,
         }
       }
 
@@ -539,7 +567,7 @@ export class AuthService {
   // Create Employee User
   static async createEmployee(
     org_id: string,
-    data: Partial<IUser> & { email: string; password?: string; inviter_name?: string },
+    data: Partial<IUser> & { email: string; password?: string; inviter_name?: string; loginOrigin?: string },
   ): Promise<IAPIResponse<IUser>> {
     try {
       // Check if user already exists
@@ -594,7 +622,11 @@ export class AuthService {
 
       // Send invitation email
       try {
-      const loginUrl = process.env.FRONTEND_URL || "https://hr.codewithseth.co.ke"
+      const companyForLink = await Company.findById(org_id).select("customDomain").lean()
+      const customHost = String((companyForLink as { customDomain?: string } | null)?.customDomain || "").trim()
+      const loginUrl = customHost
+        ? `https://${customHost.replace(/^https?:\/\//, "").replace(/\/$/, "")}`
+        : (data.loginOrigin || process.env.FRONTEND_URL || "https://www.elevatehub.co.ke").replace(/\/$/, "")
         await emailService.sendInvitationEmail({
           recipientEmail: savedUser.email,
           recipientName: `${savedUser.firstName} ${savedUser.lastName}`,
@@ -753,7 +785,7 @@ export class AuthService {
     slug: string,
     email: string,
     password: string,
-    options?: { requireOtp?: boolean },
+    options?: { requireOtp?: boolean; expectedOrgId?: string },
   ): Promise<IAPIResponse<LoginSuccessPayload | LoginOtpChallenge>> {
     try {
       // First, find the company by slug
@@ -778,6 +810,14 @@ export class AuthService {
         return {
           success: false,
           message: "Your account has been Frozen by the System owner. Contact him for Unlocking",
+        }
+      }
+
+      const hostMismatch = hostOrgMismatch(String(company._id), options?.expectedOrgId)
+      if (hostMismatch) {
+        return {
+          success: false,
+          message: hostMismatch,
         }
       }
 
@@ -869,7 +909,7 @@ export class AuthService {
   static async employeeIdLogin(
     employee_id: string,
     password: string,
-    options?: { requireOtp?: boolean },
+    options?: { requireOtp?: boolean; expectedOrgId?: string },
   ): Promise<IAPIResponse<LoginSuccessPayload | LoginOtpChallenge>> {
     try {
       // Find user by employee_id
@@ -905,6 +945,14 @@ export class AuthService {
         return {
           success: false,
           message: "Company not found",
+        }
+      }
+
+      const hostMismatch = hostOrgMismatch(user.org_id, options?.expectedOrgId, user.role)
+      if (hostMismatch) {
+        return {
+          success: false,
+          message: hostMismatch,
         }
       }
 

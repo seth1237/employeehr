@@ -1,5 +1,6 @@
 import { Server as SocketIOServer } from "socket.io"
 import type { Server as HTTPServer } from "http"
+import { isAllowedOrigin } from "../lib/hostOrigins"
 
 interface Participant {
   socketId: string
@@ -14,25 +15,10 @@ export class WebRTCSignalingService {
   private meetingRooms: Map<string, Set<string>> = new Map()
 
   constructor(server: HTTPServer) {
-    const allowedOrigins = [
-      "http://localhost:3000",
-      "http://localhost:3001",
-      "https://hr.codewithseth.co.ke",
-      "https://tarumed.vercel.app",
-      "https://www.tarumed.vercel.app",
-      "https://tarumed.co.ke",
-      "https://www.tarumed.co.ke",
-      "https://employeehr-zeta.vercel.app",
-    ];
-
     this.io = new SocketIOServer(server, {
       cors: {
         origin: (origin, callback) => {
-          if (!origin || allowedOrigins.includes(origin) || origin.endsWith('.vercel.app') || process.env.NODE_ENV !== "production") {
-            callback(null, true)
-          } else {
-            callback(null, true)
-          }
+          void isAllowedOrigin(origin).then((ok) => callback(null, ok)).catch(() => callback(null, false))
         },
         credentials: true,
       },

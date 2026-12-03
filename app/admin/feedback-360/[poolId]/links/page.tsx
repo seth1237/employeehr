@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Copy, Check, Loader2, AlertCircle, Mail, ArrowLeft } from 'lucide-react'
+import { getApiUrl } from '@/lib/apiBase'
 
 interface PoolLink {
     employee_id: string
@@ -34,7 +35,7 @@ export default function PoolLinksPage() {
         try {
             setLoading(true)
             const token = localStorage.getItem('token')
-            const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000'
+            const API_URL = getApiUrl()
 
             const res = await fetch(`${API_URL}/api/feedback-360/pools/${poolId}/generate-links`, {
                 method: 'POST',

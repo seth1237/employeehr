@@ -5,6 +5,7 @@ import Invitation from "../models/Invitation"
 import { User } from "../models/User"
 import EmailService from "../services/email.service"
 import crypto from "crypto"
+import { companyAppOrigin } from "../lib/hostOrigins"
 
 export class InvitationController {
   // Send invitations to team members
@@ -19,10 +20,6 @@ export class InvitationController {
       if (!team_members || !Array.isArray(team_members) || team_members.length === 0) {
         return res.status(400).json({ success: false, message: "team_members array is required" })
       }
-
-      // Always derive tenant domain from company org_id and env config
-      const TENANT_BASE_DOMAIN = process.env.TENANT_BASE_DOMAIN || "codewithseth.co.ke"
-      const TENANT_SUBDOMAIN = process.env.TENANT_SUBDOMAIN || "hr"
 
       // Get company details
       const company = await Company.findById(req.org_id)
@@ -60,13 +57,9 @@ export class InvitationController {
             expires_at,
           })
 
-          // Build tenant domain using org_id as fallback if slug missing
-          const tenantIdentifier = company.slug || req.org_id
-          const tenantDomain = `${TENANT_SUBDOMAIN}.${TENANT_BASE_DOMAIN}`
-
-          // Build invite link with tenant domain, org_id, and company name
+          const origin = companyAppOrigin(req, company)
           const encodedCompanyName = encodeURIComponent(company.name)
-          const invite_link = `https://${tenantDomain}/auth/login?invite=${invite_token}&org_id=${req.org_id}&company=${encodedCompanyName}&email=${encodeURIComponent(member.email)}`
+          const invite_link = `${origin}/auth/login?invite=${invite_token}&org_id=${req.org_id}&company=${encodedCompanyName}&email=${encodeURIComponent(member.email)}`
 
           // Send invitation email and track failures
           const emailSent = await EmailService.sendInvitationEmail(

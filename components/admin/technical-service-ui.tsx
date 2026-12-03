@@ -49,7 +49,7 @@ export function money(value?: number) {
 
 export function statusTone(status?: string) {
   const value = String(status || "").toLowerCase()
-  if (value === "completed" || value === "approved" || value === "reimbursed") {
+  if (value === "completed" || value === "approved" || value === "reimbursed" || value === "paid") {
     return "border-emerald-200 bg-emerald-50 text-emerald-800"
   }
   if (value === "in_progress") return "border-sky-200 bg-sky-50 text-sky-800"

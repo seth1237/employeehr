@@ -14,6 +14,7 @@ import {
 } from "../lib/meeting-users"
 import crypto from "crypto"
 import bcrypt from "bcryptjs"
+import { publicAppOrigin } from "../lib/hostOrigins"
 
 const aiService = new AIAnalysisService()
 const aiMeetingService = new AIMeetingService()
@@ -52,13 +53,13 @@ function generateMeetingId(): string {
  * Generate meeting link
  */
 function generateMeetingLink(meetingId: string, baseUrl?: string): string {
-  const configuredBase = baseUrl || process.env.FRONTEND_URL || "https://hr.codewithseth.co.ke"
-  const shouldForceProductionUrl =
+  const configuredBase = (baseUrl || process.env.FRONTEND_URL || "").replace(/\/$/, "")
+  const shouldForceFallback =
     process.env.NODE_ENV === "production" &&
     /localhost|127\.0\.0\.1/i.test(configuredBase)
 
-  const base = shouldForceProductionUrl
-    ? "https://hr.codewithseth.co.ke"
+  const base = shouldForceFallback || !configuredBase
+    ? (process.env.FRONTEND_URL || "https://www.elevatehub.co.ke").replace(/\/$/, "")
     : configuredBase
 
   return `${base}/meeting/${meetingId}`
@@ -102,7 +103,7 @@ export class MeetingController {
 
       // Generate unique meeting ID and link
       const meeting_id = generateMeetingId()
-      const meeting_link = generateMeetingLink(meeting_id)
+      const meeting_link = generateMeetingLink(meeting_id, publicAppOrigin(req))
 
       // Format attendees - ensure they have the correct structure
       let formattedAttendees: any[] = []

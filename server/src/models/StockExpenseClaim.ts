@@ -15,10 +15,11 @@ export interface IStockExpenseClaim {
   items: IStockExpenseClaimItem[]
   totalAmount: number
   purpose: string
-  status: "draft" | "submitted" | "approved" | "rejected" | "reimbursed"
+  status: "draft" | "submitted" | "approved" | "rejected" | "reimbursed" | "paid"
   submittedAt?: Date
   approvedBy?: string
   approvedAt?: Date
+  paidAt?: Date
   rejectionReason?: string
   receiptNote?: string
   plannerId?: string
@@ -49,12 +50,13 @@ const stockExpenseClaimSchema = new Schema<IStockExpenseClaim>(
     purpose: { type: String, required: true },
     status: {
       type: String,
-      enum: ["draft", "submitted", "approved", "rejected", "reimbursed"],
+      enum: ["draft", "submitted", "approved", "rejected", "reimbursed", "paid"],
       default: "draft",
     },
     submittedAt: { type: Date },
     approvedBy: { type: String },
     approvedAt: { type: Date },
+    paidAt: { type: Date },
     rejectionReason: { type: String },
     receiptNote: { type: String },
     plannerId: { type: String, index: true },

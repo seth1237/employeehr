@@ -47,6 +47,7 @@ import {
   renderInfoPanel,
 } from "../lib/email-templates";
 import { extractMarketingEmail } from "../lib/email-suppression";
+import { companyAppOrigin, companyIconUrl } from "../lib/hostOrigins";
 import { smsService } from "../services/sms.service";
 import { mpesaService } from "../services/mpesa.service";
 import {
@@ -1073,12 +1074,10 @@ async function sendLowStockAlert(product: any, orgId: string) {
   if (!recipients.length) return;
 
   const company = await Company.findById(orgId)
-    .select("name logo primaryColor")
+    .select("name logo primaryColor customDomain")
     .lean();
   const primaryColor = (company as any)?.primaryColor || "#3b82f6";
-  const logoUrl =
-    (company as any)?.logo ||
-    `${process.env.FRONTEND_URL || "https://hr.codewithseth.co.ke"}/icon.svg`;
+  const logoUrl = companyIconUrl(company);
   const companyName = (company as any)?.name || "Company";
   const stockPercentage = Math.round(
     (product.currentQuantity / product.minAlertQuantity) * 100,
@@ -1387,7 +1386,7 @@ async function sendDeliveryNotificationForInvoice(params: {
   }
 
   const company = await Company.findById(orgId)
-    .select("name phone dispatchSmsSettings")
+    .select("name phone dispatchSmsSettings customDomain")
     .lean();
   const officeNumber = String(
     company?.dispatchSmsSettings?.officePhone ||
@@ -1438,7 +1437,7 @@ async function sendDeliveryNotificationForInvoice(params: {
     messageTemplate: deliveryTemplate,
   });
 
-  const feedbackLink = `https://elevatehub.co.ke/feedback/delivery/${invoice._id}`;
+  const feedbackLink = `${companyAppOrigin(undefined, company)}/feedback/delivery/${invoice._id}`;
   message = `${message} Please rate our service: ${feedbackLink}`;
 
   const notification = await DispatchNotification.create({
@@ -1552,12 +1551,10 @@ async function sendExpiryReminderEmail(product: any, orgId: string) {
   );
 
   const company = await Company.findById(orgId)
-    .select("name logo primaryColor")
+    .select("name logo primaryColor customDomain")
     .lean();
   const primaryColor = (company as any)?.primaryColor || "#ef4444";
-  const logoUrl =
-    (company as any)?.logo ||
-    `${process.env.FRONTEND_URL || "https://hr.codewithseth.co.ke"}/icon.svg`;
+  const logoUrl = companyIconUrl(company);
   const companyName = (company as any)?.name || "Company";
 
   const subject = isExpired
@@ -2705,9 +2702,7 @@ export class StockController {
 
       const company = await Company.findById(org_id).lean();
       const companyName = company?.name || "Your company";
-      const logoUrl =
-        (company as any)?.logo ||
-        `${process.env.FRONTEND_URL || "https://hr.codewithseth.co.ke"}/icon.svg`;
+      const logoUrl = companyIconUrl(company, req);
       const pdfBuffer = await buildInvoicePdfBuffer(
         invoice,
         org_id,
@@ -2779,9 +2774,7 @@ export class StockController {
 
       const company = await Company.findById(org_id).lean();
       const companyName = company?.name || "Your company";
-      const logoUrl =
-        (company as any)?.logo ||
-        `${process.env.FRONTEND_URL || "https://hr.codewithseth.co.ke"}/icon.svg`;
+      const logoUrl = companyIconUrl(company, req);
       const pdfBuffer = await buildQuotationPdfBuffer(
         quotation,
         org_id,
@@ -4001,7 +3994,20 @@ export class StockController {
         return res.status(401).json({ success: false, message: "Unauthorized" });
 
       const { employeeId, employeeName, items, purpose, receiptNote, status, woId, source } = req.body || {};
-      if (!employeeId || !employeeName || !Array.isArray(items) || !items.length || !purpose) {
+      const role = String(req.user?.role || "");
+      const isFieldEngineer = ["technical_service_engineer", "technical_service_lead"].includes(role);
+      let resolvedEmployeeId = String(employeeId || "").trim();
+      let resolvedEmployeeName = String(employeeName || "").trim();
+      let resolvedSource =
+        source === "engineer" || source === "sales_planner" ? source : "manual";
+      if (isFieldEngineer) {
+        resolvedEmployeeId = String(actorId);
+        resolvedSource = "engineer";
+        const me = await User.findById(actorId).select("firstName lastName email").lean();
+        const name = `${me?.firstName || ""} ${me?.lastName || ""}`.trim();
+        resolvedEmployeeName = name || resolvedEmployeeName || String(req.user?.email || "Engineer");
+      }
+      if (!resolvedEmployeeId || !resolvedEmployeeName || !Array.isArray(items) || !items.length || !purpose) {
         return res.status(400).json({
           success: false,
           message: "employeeId, employeeName, items and purpose are required",
@@ -4018,8 +4024,8 @@ export class StockController {
       const claim = await StockExpenseClaim.create({
         org_id,
         claimNumber,
-        employeeId: String(employeeId),
-        employeeName: String(employeeName).trim(),
+        employeeId: resolvedEmployeeId,
+        employeeName: resolvedEmployeeName,
         items: items.map((item: any) => ({
           description: String(item.description || "").trim(),
           amount: Number(item.amount || 0),
@@ -4030,7 +4036,7 @@ export class StockController {
         receiptNote: receiptNote ? String(receiptNote).trim() : undefined,
         status: claimStatus,
         submittedAt: claimStatus === "submitted" ? new Date() : undefined,
-        source: source === "engineer" || source === "sales_planner" ? source : "manual",
+        source: resolvedSource,
         woId: woId ? String(woId) : undefined,
       });
 
@@ -4070,13 +4076,26 @@ export class StockController {
       if (!claim)
         return res.status(404).json({ success: false, message: "Claim not found" });
 
-      claim.status = status;
-      if (status === "approved") {
+      const allowed = ["draft", "submitted", "approved", "rejected", "reimbursed", "paid"];
+      const nextStatus = status === "reimbursed" ? "paid" : String(status || "");
+      if (!allowed.includes(nextStatus)) {
+        return res.status(400).json({ success: false, message: "Invalid claim status" });
+      }
+
+      claim.status = nextStatus as typeof claim.status;
+      if (nextStatus === "approved") {
         claim.approvedBy = String(actorId);
         claim.approvedAt = new Date();
       }
-      if (status === "rejected") {
+      if (nextStatus === "rejected") {
         claim.rejectionReason = rejectionReason ? String(rejectionReason) : "Rejected";
+      }
+      if (nextStatus === "paid") {
+        claim.paidAt = new Date();
+        if (!claim.approvedAt) {
+          claim.approvedBy = String(actorId);
+          claim.approvedAt = new Date();
+        }
       }
       await claim.save();
 
@@ -4086,14 +4105,14 @@ export class StockController {
           type: "expenseUpdates",
           actorId: String(actorId),
           userIds: [String(claim.employeeId)],
-          title: `Expense claim ${status}`,
-          message: `${claim.claimNumber} was ${status}${claim.rejectionReason ? ` · ${claim.rejectionReason}` : ""}`,
+          title: `Expense claim ${nextStatus}`,
+          message: `${claim.claimNumber} was ${nextStatus}${claim.rejectionReason ? ` · ${claim.rejectionReason}` : ""}`,
           related_entity_type: "expense_claim",
           related_entity_id: String(claim._id),
         }).catch(() => undefined);
       }
 
-      if (status === "reimbursed") {
+      if (nextStatus === "paid") {
         const alreadyPosted = await StockExpense.findOne({
           org_id,
           claimId: String(claim._id),

@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import { engineeringApi, stockApi } from "@/lib/api"
+import { engineeringApi } from "@/lib/api"
 import { getUser } from "@/lib/auth"
 import { PageLoadingSkeleton } from "@/components/admin/ui/page-states"
 import { EngineerHeader, EngineerPage } from "@/components/engineer/engineer-ui"
@@ -167,6 +167,12 @@ function jobLabel(job: any) {
     .join(" · ")
 }
 
+function claimStatusLabel(status?: string) {
+  const value = String(status || "").toLowerCase()
+  if (value === "reimbursed" || value === "paid") return "paid"
+  return value || "submitted"
+}
+
 function unwrapWorkOrder(payload: any) {
   const row = payload?.data || payload
   if (!row || typeof row !== "object") return null
@@ -195,21 +201,25 @@ export default function EngineerExpensesPage() {
     return [...jobs].sort((a, b) => jobAmount(b) - jobAmount(a))
   }, [jobs])
 
-  const load = () => {
-    setLoading(true)
+  const load = (silent = false) => {
+    if (!silent) setLoading(true)
     Promise.all([
       engineeringApi.getExpenses().catch(() => ({ data: [] })),
-      engineeringApi.getWorkOrders({ filter: "all", compact: true }).catch(() => ({ data: [] })),
+      engineeringApi.getWorkOrders({ filter: "mine", compact: true }).catch(() => ({ data: [] })),
     ])
       .then(([claimRes, jobRes]) => {
         setClaims(asList(claimRes))
         setJobs(asList(jobRes))
       })
-      .finally(() => setLoading(false))
+      .finally(() => {
+        if (!silent) setLoading(false)
+      })
   }
 
   useEffect(() => {
     load()
+    const timer = window.setInterval(() => load(true), 15000)
+    return () => window.clearInterval(timer)
   }, [])
 
   const mergeJob = (detail: any) => {
@@ -277,20 +287,15 @@ export default function EngineerExpensesPage() {
       window.alert("This job has no amount yet. Enter the price, or add it on the work order first.")
       return
     }
-    const employeeId = String(user?._id || user?.userId || "").trim()
-    if (!employeeId) {
+    if (!user?._id && !user?.userId) {
       window.alert("Could not identify your account. Sign in again.")
       return
     }
     setSaving(true)
     try {
-      await stockApi.createExpenseClaim({
-        employeeId,
-        employeeName: `${user?.first_name || ""} ${user?.last_name || ""}`.trim() || user?.email,
+      await engineeringApi.createExpense({
         purpose,
         items: [{ description, amount: parseMoney(amount) }],
-        status: "submitted",
-        source: "engineer",
         woId: form.woId,
       })
       setForm({ woId: "", lineKey: "0", purpose: "", description: "", amount: "" })
@@ -308,7 +313,7 @@ export default function EngineerExpensesPage() {
     <EngineerPage>
       <EngineerHeader
         title="Expenses"
-        description="Pick the job. Purpose, reason, and amount fill from the job cost. Change the expense line if the job has more than one."
+        description="Pick one of your work orders. Purpose, reason, and amount fill from that job. Admin can mark it paid, and this list updates."
       />
 
       <Card>
@@ -324,7 +329,7 @@ export default function EngineerExpensesPage() {
               value={form.woId}
               onChange={(e) => void applyJob(e.target.value)}
             >
-              <option value="">Select work order</option>
+              <option value="">Select your work order</option>
               {sortedJobs.map((job) => {
                 const id = jobId(job)
                 return (
@@ -334,6 +339,11 @@ export default function EngineerExpensesPage() {
                 )
               })}
             </select>
+            {sortedJobs.length === 0 ? (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Only your assigned work orders appear here.
+              </p>
+            ) : null}
           </div>
           {selectedJob && expenseLines.length > 0 ? (
             <div className="sm:col-span-2">
@@ -445,7 +455,7 @@ export default function EngineerExpensesPage() {
                       <td className="px-4 py-3">{Number(claim.totalAmount || 0).toLocaleString()}</td>
                       <td className="px-4 py-3">
                         <Badge variant="outline" className="capitalize">
-                          {claim.status}
+                          {claimStatusLabel(claim.status)}
                         </Badge>
                       </td>
                     </tr>

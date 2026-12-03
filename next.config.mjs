@@ -5,6 +5,13 @@ const nextConfig = {
     // Next.js 15 dynamic route pages were migrated; continue fixing types incrementally.
     ignoreBuildErrors: true,
   },
+  productionBrowserSourceMaps: false,
+  experimental: {
+    // Custom webpack() below would otherwise disable the build worker (Next default).
+    webpackBuildWorker: true,
+    webpackMemoryOptimizations: true,
+    cpus: 1,
+  },
   images: {
     unoptimized: true,
   },

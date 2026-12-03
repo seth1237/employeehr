@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "build": "next build",
+    "build": "NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=1536 next build",
     "dev": "next dev",
     "lint": "eslint .",
     "start": "next start"
@@ -58,7 +58,6 @@
     "express": "^4.21.2",
     "express-rate-limit": "^7.5.0",
     "framer-motion": "^12.6.3",
-    "geist": "^1.9.2",
     "helmet": "^8.1.0",
     "input-otp": "1.4.1",
     "jsbarcode": "^3.12.3",

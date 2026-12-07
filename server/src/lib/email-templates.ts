@@ -100,7 +100,6 @@ function renderEmailStyles() {
       .eh-otp { background-color: ${b.otpBg} !important; border-color: ${b.otpBorder} !important; }
       .eh-otp-code { color: ${b.primaryDark} !important; -webkit-text-fill-color: ${b.primaryDark} !important; }
       .eh-security { background-color: #faf9ff !important; border-color: ${b.otpBorder} !important; color: #3f3a5c !important; }
-      .eh-accent-bar { background-color: ${b.primary} !important; }
     }
 
     [data-ogsc] .eh-card,
@@ -178,9 +177,6 @@ export function renderEmailLayout(options: EmailLayoutOptions) {
 
   const header = options.headerHtml || `
     <tr>
-      <td class="eh-accent-bar" bgcolor="${b.primary}" style="background:${b.primary};height:4px;line-height:4px;font-size:0;">&nbsp;</td>
-    </tr>
-    <tr>
       <td class="eh-brand-row" bgcolor="${b.card}" style="padding:18px 32px 4px;background:${b.card};">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
           <tr>
@@ -192,9 +188,13 @@ export function renderEmailLayout(options: EmailLayoutOptions) {
                 style="display:block;width:108px;max-width:108px;height:auto;border:0;outline:none;text-decoration:none;"
               />
             </td>
-            <td valign="middle" align="right" style="vertical-align:middle;text-align:right;">
-              ${badge ? `<p style="margin:0;font-family:${font};font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:${b.primary};">${badge}</p>` : `<p class="eh-wordmark" style="margin:0;font-family:${font};font-size:13px;font-weight:700;color:${b.text};letter-spacing:-0.02em;">${escapeHtml(b.brandName)}</p>`}
-            </td>
+            ${
+              badge
+                ? `<td valign="middle" align="right" style="vertical-align:middle;text-align:right;">
+              <p style="margin:0;font-family:${font};font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:${b.primary};">${badge}</p>
+            </td>`
+                : ""
+            }
           </tr>
         </table>
       </td>
@@ -590,11 +590,7 @@ export function interestConfirmEmail(params: { name: string; signupUrl: string }
     preheader: "Thanks — someone from Elevate will reach out soon.",
     headline: `Thank you, ${first}`,
     subtitle: "Someone will reach out soon to schedule your call.",
-    headerBadge: "Elevate",
     bodyHtml: `
-      <p class="eh-text" style="margin:0 0 14px;color:${ELEVATE_EMAIL.text};font-size:15px;line-height:1.65;">
-        We have your name, email, and preferred time. A member of the Elevate team will contact you shortly.
-      </p>
       <p class="eh-muted" style="margin:0 0 8px;color:${ELEVATE_EMAIL.muted};font-size:14px;line-height:1.65;">
         You can also create a free account now and look around while you wait.
       </p>

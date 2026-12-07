@@ -307,9 +307,6 @@ export function renderMarketingEmail(options: RenderMarketingEmailOptions) {
       <td align="center">
         <table role="presentation" width="600" cellpadding="0" cellspacing="0" bgcolor="${card}" style="width:100%;max-width:600px;background:${card};border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;">
           <tr>
-            <td bgcolor="${primary}" style="background:${primary};height:6px;font-size:0;line-height:0;">&nbsp;</td>
-          </tr>
-          <tr>
             <td style="padding:28px 32px 12px;">
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
                 ${inner || `<tr><td style="font-family:Arial,Helvetica,sans-serif;color:#64748b;text-align:center;">Add content blocks to build this email.</td></tr>`}

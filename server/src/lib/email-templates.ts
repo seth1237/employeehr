@@ -559,3 +559,45 @@ export function renderCompanyBrandedEmail(params: {
     bodyHtml: params.bodyHtml,
   })
 }
+
+export function interestLeadEmail(params: {
+  name: string
+  email: string
+  convenientTime: string
+}) {
+  return renderEmailLayout({
+    title: "New call request",
+    preheader: `${params.name} asked to schedule a call`,
+    headline: "New call request",
+    subtitle: "Someone filled the interest form on elevatehub.co.ke.",
+    headerBadge: "Leads",
+    bodyHtml: `
+      ${renderInfoPanel("Call details", [
+        { label: "Name", value: params.name },
+        { label: "Email", value: params.email },
+        { label: "Convenient time", value: params.convenientTime },
+      ])}
+      <p class="eh-muted" style="margin:0 0 12px;color:${ELEVATE_EMAIL.muted};font-size:14px;line-height:1.6;">
+        Reply to this email to reach ${escapeHtml(params.name)} directly.
+      </p>`,
+  })
+}
+
+export function interestConfirmEmail(params: { name: string; signupUrl: string }) {
+  const first = String(params.name || "").trim().split(/\s+/)[0] || "there"
+  return renderEmailLayout({
+    title: "We received your request",
+    preheader: "Thanks — someone from Elevate will reach out soon.",
+    headline: `Thank you, ${first}`,
+    subtitle: "Someone will reach out soon to schedule your call.",
+    headerBadge: "Elevate",
+    bodyHtml: `
+      <p class="eh-text" style="margin:0 0 14px;color:${ELEVATE_EMAIL.text};font-size:15px;line-height:1.65;">
+        We have your name, email, and preferred time. A member of the Elevate team will contact you shortly.
+      </p>
+      <p class="eh-muted" style="margin:0 0 8px;color:${ELEVATE_EMAIL.muted};font-size:14px;line-height:1.65;">
+        You can also create a free account now and look around while you wait.
+      </p>
+      ${renderPrimaryButton("Create a free account", params.signupUrl)}`,
+  })
+}

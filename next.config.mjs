@@ -31,6 +31,11 @@ const nextConfig = {
         destination: "/admin/field-management/technical-service/:path*",
         permanent: true,
       },
+      {
+        source: "/interest",
+        destination: "/intrest",
+        permanent: false,
+      },
     ]
   },
   async headers() {

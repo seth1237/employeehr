@@ -11,7 +11,7 @@ import { initDataLake } from "./config/mysql"
 import { startDataLakeJobs } from "./jobs/archiveCron"
 import { errorHandler } from "./middleware/errorHandler"
 import { sanitizeInput } from "./middleware/sanitization.middleware"
-import { apiLimiter } from "./middleware/rateLimit.middleware"
+import { apiLimiter, interestLimiter } from "./middleware/rateLimit.middleware"
 import { WebRTCSignalingService } from "./services/webrtcSignaling"
 import { runMigrations } from "./scripts/runMigrations.mjs"
 import { isAllowedOrigin } from "./lib/hostOrigins"
@@ -84,6 +84,7 @@ import { isProcurementEnabled } from "./lib/moduleFlags"
 import engineeringRoutes from "./routes/engineering.routes"
 import pushRoutes from "./routes/push.routes"
 import { MachineQrController } from "./controllers/machineQrController"
+import { InterestController } from "./controllers/interestController"
 import { startCftIngestScheduler } from "./services/cft/cftIngestScheduler"
 import { startMaintenanceScheduler } from "./jobs/maintenanceScheduler"
 
@@ -213,6 +214,7 @@ app.get("/api/meetings/by-meeting-id/:meetingId", MeetingController.getMeetingBy
 app.post("/api/meetings/by-meeting-id/:meetingId/unlock", MeetingController.unlockMeetingByMeetingIdPublic)
 app.post("/api/meetings/by-meeting-id/:meetingId/join", MeetingController.joinMeetingByMeetingIdPublic)
 app.post("/api/quotes", StockController.createWebsiteQuotationRequest)
+app.post("/api/public/interest", interestLimiter, InterestController.submit)
 app.use("/api/sms", smsWebhookRoutes)
 app.use("/api/mpesa", mpesaWebhookRoutes)
 app.use("/api/website-orders", websiteOrderRoutes)

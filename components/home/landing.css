@@ -826,6 +826,161 @@ html:has(.elevate-landing) {
   }
 }
 
+.elevate-interest .interest-wrap {
+  width: min(520px, calc(100% - 48px));
+  margin: 0 auto;
+  padding: 4.25rem 0 5rem;
+  flex: 1;
+}
+
+.elevate-interest .interest-kicker {
+  color: #3d74f5;
+  margin: 0;
+  font-family: var(--font-serif), "Times New Roman", Times, serif;
+  font-size: 1.05rem;
+  letter-spacing: -0.03em;
+  text-align: center;
+}
+
+.elevate-interest h1 {
+  letter-spacing: -0.06em;
+  margin: 0.45rem 0 0;
+  font-family: var(--font-serif), "Times New Roman", Times, serif;
+  font-size: clamp(2.1rem, 5vw, 3.1rem);
+  font-weight: 400;
+  line-height: 1.08;
+  text-align: center;
+}
+
+.elevate-interest .interest-lead {
+  margin-top: 0.9rem;
+}
+
+.elevate-interest .interest-card {
+  background: linear-gradient(#fff, #fbfbfc);
+  border: 1px solid #e8e7eb;
+  border-radius: 22px;
+  margin-top: 2.4rem;
+  padding: 1.85rem 1.6rem 1.7rem;
+  box-shadow:
+    0 -1px 1px #0000000b,
+    0 1px 2px #fff;
+}
+
+.elevate-interest .interest-card label {
+  display: block;
+  margin: 1.15rem 0 0.4rem;
+  font-size: 0.86rem;
+  color: #3a3d44;
+}
+
+.elevate-interest .interest-card label:first-of-type {
+  margin-top: 0;
+}
+
+.elevate-interest .interest-card input {
+  width: 100%;
+  height: 3rem;
+  background: #fff;
+  border: 1px solid #e1e0e5;
+  border-radius: 12px;
+  padding: 0 0.9rem;
+  color: inherit;
+  font: inherit;
+  font-size: 1rem;
+}
+
+.elevate-interest .interest-card input:focus {
+  outline: 2px solid #296ff0;
+  outline-offset: 2px;
+  border-color: #296ff0;
+}
+
+.elevate-interest .interest-card .hint {
+  color: #7a7b80;
+  margin: 0.4rem 0 0;
+  font-size: 0.8rem;
+}
+
+.elevate-interest .interest-honeypot {
+  position: absolute;
+  left: -9999px;
+  height: 0;
+  overflow: hidden;
+}
+
+.elevate-interest .interest-error {
+  color: #b42318;
+  margin: 1rem 0 0;
+  font-size: 0.9rem;
+}
+
+.elevate-interest .interest-card .primary {
+  width: 100%;
+  margin-top: 1.45rem;
+  height: 3.05rem;
+  padding: 0 1.2rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.elevate-interest .interest-card .primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.elevate-interest .interest-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(16, 21, 29, 0.42);
+}
+
+.elevate-interest .interest-modal-card {
+  width: min(420px, 100%);
+  background: #fff;
+  border: 1px solid #e8e7eb;
+  border-radius: 22px;
+  padding: 2rem 1.6rem 1.6rem;
+  text-align: center;
+  box-shadow: 0 18px 50px rgba(16, 21, 29, 0.18);
+}
+
+.elevate-interest .interest-modal-card h2 {
+  letter-spacing: -0.05em;
+  margin: 0.35rem 0 0;
+  font-family: var(--font-serif), "Times New Roman", Times, serif;
+  font-size: 2rem;
+  font-weight: 400;
+  line-height: 1.15;
+}
+
+.elevate-interest .interest-modal-card p {
+  color: #606065;
+  margin: 0.75rem 0 0;
+  font-size: 1rem;
+  line-height: 1.45;
+}
+
+.elevate-interest .interest-modal-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  margin-top: 1.5rem;
+}
+
+.elevate-interest .interest-modal-actions .primary,
+.elevate-interest .interest-modal-actions .secondary {
+  width: 100%;
+  height: 2.9rem;
+  padding: 0 1.1rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html:has(.elevate-landing) {
     scroll-behavior: auto;

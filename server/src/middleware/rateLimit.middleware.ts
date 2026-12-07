@@ -70,3 +70,24 @@ export const strictLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 })
+
+export const interestLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 8,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const email = String(req.body?.email || "")
+      .trim()
+      .toLowerCase()
+    const ip = clientIp(req)
+    return email ? `${ip}:${email}` : ip
+  },
+  handler: (_req, res) => {
+    res.status(429).json({
+      success: false,
+      message: "Please wait a few minutes before sending another request.",
+    })
+  },
+  validate: false,
+})

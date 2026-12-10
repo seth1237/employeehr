@@ -29,6 +29,7 @@ interface Product {
   sku?: string
   barcode?: string
   manufacturerBarcode?: string
+  batchNumber?: string
   unitPrice?: number
   quantity?: number
   reorderLevel?: number
@@ -60,6 +61,7 @@ export function ProductsManager({ products, categories, onRefresh }: ProductsMan
     (p) =>
       p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       p.sku?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      p.batchNumber?.toLowerCase().includes(searchTerm.toLowerCase()) ||
       getCategoryName(p.categoryId || p.category || "").toLowerCase().includes(searchTerm.toLowerCase())
   )
   const lowStockProducts = filteredProducts.filter((p) => p.quantity && p.reorderLevel && p.quantity <= p.reorderLevel)
@@ -295,6 +297,9 @@ export function ProductsManager({ products, categories, onRefresh }: ProductsMan
                           <div>
                             <p className="font-medium">{product.name}</p>
                             {product.sku && <p className="text-sm text-muted-foreground">SKU: {product.sku}</p>}
+                            {product.batchNumber && (
+                              <p className="text-sm text-muted-foreground">Batch: {product.batchNumber}</p>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell>{getCategoryName(product.categoryId || product.category || "")}</TableCell>

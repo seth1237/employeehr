@@ -403,7 +403,14 @@ function QuotationsPageInner() {
           json?.message || `Failed to load products (${response.status})`,
         );
       }
-      setProducts((json.data || []) as Product[]);
+      setProducts(
+        ((json.data || []) as Product[]).map((product) => {
+          const { batchNumber: _batchNumber, ...safeProduct } = product as Product & {
+            batchNumber?: string;
+          };
+          return safeProduct;
+        }),
+      );
     } catch (error: any) {
       if (generation !== quotationLoadGeneration.current) return;
       setProducts([]);

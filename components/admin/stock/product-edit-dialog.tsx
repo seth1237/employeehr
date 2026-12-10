@@ -38,6 +38,7 @@ interface Product {
   description?: string;
   sku?: string;
   manufacturerBarcode?: string;
+  batchNumber?: string;
   unitPrice?: number;
   quantity?: number;
   reorderLevel?: number;
@@ -71,6 +72,7 @@ export function ProductEditDialog({
     description: "",
     sku: "",
     manufacturerBarcode: "",
+    batchNumber: "",
     unitPrice: "",
     quantity: "",
     reorderLevel: "",
@@ -90,6 +92,7 @@ export function ProductEditDialog({
         description: product.description || "",
         sku: product.sku || "",
         manufacturerBarcode: product.manufacturerBarcode || "",
+        batchNumber: product.batchNumber || "",
         unitPrice:
           (product.unitPrice ?? product.unitPrice === 0)
             ? String(product.unitPrice)
@@ -196,6 +199,7 @@ export function ProductEditDialog({
       submitData.append("description", formData.description.trim() || "");
       submitData.append("sku", formData.sku.trim() || "");
       submitData.append("manufacturerBarcode", formData.manufacturerBarcode.trim() || "");
+      submitData.append("batchNumber", formData.batchNumber.trim() || "");
       submitData.append("sellingPrice", String(unitPrice));
       submitData.append("minAlertQuantity", String(reorderLevel));
       submitData.append("supplier", formData.supplier.trim() || "");
@@ -324,6 +328,18 @@ export function ProductEditDialog({
                 disabled={loading}
               />
             </div>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="batchNumber">Batch Number</Label>
+            <Input
+              id="batchNumber"
+              name="batchNumber"
+              value={formData.batchNumber}
+              onChange={handleInputChange}
+              placeholder="Lot / batch identifier"
+              disabled={loading}
+            />
           </div>
 
           <div className="grid grid-cols-2 gap-4">

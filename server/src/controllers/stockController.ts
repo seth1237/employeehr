@@ -119,6 +119,58 @@ function toValidObjectIds(values: Array<string | undefined | null>) {
   ];
 }
 
+const STOCK_CHECK_USER_FIELDS =
+  "firstName lastName email phone position department employee_id";
+
+/** Clean the {userId, role} list sent by the client: unique people, trimmed roles. */
+function normalizeStockCheckTeam(raw: unknown) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const team: Array<{ userId: string; role: string }> = [];
+  for (const entry of raw) {
+    const userId = String((entry as any)?.userId || "").trim();
+    if (!userId || seen.has(userId)) continue;
+    seen.add(userId);
+    const role = String((entry as any)?.role || "counter")
+      .trim()
+      .slice(0, 40);
+    team.push({ userId, role: role || "counter" });
+  }
+  return team;
+}
+
+/**
+ * The effective team of a stock check. Checks created before roles existed only
+ * have `supervisor` and `assignedCounters`, so those are mapped to roles here.
+ */
+function effectiveStockCheckTeam(check: {
+  team?: Array<{ userId: string; role: string }>;
+  supervisor?: string;
+  assignedCounters?: string[];
+}) {
+  if (Array.isArray(check.team) && check.team.length) {
+    return check.team.map((member) => ({
+      userId: String(member.userId),
+      role: member.role || "counter",
+    }));
+  }
+  return normalizeStockCheckTeam([
+    ...(check.supervisor ? [{ userId: check.supervisor, role: "supervisor" }] : []),
+    ...(Array.isArray(check.assignedCounters)
+      ? check.assignedCounters.map((userId) => ({ userId, role: "counter" }))
+      : []),
+  ]);
+}
+
+/** Keep the legacy supervisor/assignedCounters fields in step with the team list. */
+function legacyFieldsFromTeam(team: Array<{ userId: string; role: string }>) {
+  const supervisor = team.find((member) => member.role.toLowerCase() === "supervisor");
+  return {
+    supervisor: supervisor?.userId,
+    assignedCounters: team.map((member) => member.userId),
+  };
+}
+
 function buildClientMemberKey(
   name: string,
   number: string,
@@ -1987,13 +2039,16 @@ export class StockController {
         categories.map((category: any) => [String(category._id), category.name]),
       );
 
-      const data = products.map((product: any) => ({
-        ...product,
-        productName: product.name,
-        categoryName: product.category
-          ? categoryMap.get(String(product.category)) || undefined
-          : undefined,
-      }));
+      const data = products.map((product: any) => {
+        const { batchNumber: _batchNumber, ...safeProduct } = product;
+        return {
+          ...safeProduct,
+          productName: product.name,
+          categoryName: product.category
+            ? categoryMap.get(String(product.category)) || undefined
+            : undefined,
+        };
+      });
 
       return res.status(200).json({ success: true, data });
     } catch (error: any) {
@@ -2046,10 +2101,11 @@ export class StockController {
         categoryName = category?.name;
       }
 
+      const { batchNumber: _batchNumber, ...safeProduct } = product as any;
       return res.status(200).json({
         success: true,
         data: {
-          ...product,
+          ...safeProduct,
           productName: product.name,
           categoryName,
         },
@@ -8458,6 +8514,7 @@ export class StockController {
       const description = getVal(req.body.description);
       const sku = getVal(req.body.sku);
       const manufacturerBarcode = getVal(req.body.manufacturerBarcode);
+      const batchNumber = String(getVal(req.body.batchNumber) || "").trim();
 
       const resolvedBuyingPrice =
         buyingPrice !== undefined ? buyingPrice : startingPrice;
@@ -8559,6 +8616,7 @@ export class StockController {
         manufacturer: manufacturer ? String(manufacturer).trim() : undefined,
         description: description ? String(description).trim() : undefined,
         imageUrl,
+        ...(batchNumber ? { batchNumber } : {}),
       };
 
       try {
@@ -8604,6 +8662,7 @@ export class StockController {
           expiryReminderDays: Number(expiryReminderDays),
           addedBy: createdBy,
           note: "Initial stock from product create",
+          ...(batchNumber ? { batchNumber } : {}),
         });
       }
 
@@ -8652,6 +8711,13 @@ export class StockController {
         }
       }
 
+      const idFilter = toValidObjectIds(
+        String(req.query.productIds || "").split(","),
+      )
+      if (String(req.query.productIds || "").trim()) {
+        productQuery._id = { $in: idFilter }
+      }
+
       if (searchQuery) {
         const escaped = searchQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
         const rx = new RegExp(escaped, "i")
@@ -8660,6 +8726,7 @@ export class StockController {
           { sku: rx },
           { barcode: rx },
           { manufacturerBarcode: rx },
+          { batchNumber: rx },
         ]
       }
 
@@ -8874,6 +8941,10 @@ export class StockController {
       if (req.body.manufacturerBarcode !== undefined) {
         const val = String(getVal(req.body.manufacturerBarcode) || "").trim();
         payload.manufacturerBarcode = val || null;
+      }
+      if (req.body.batchNumber !== undefined) {
+        const val = String(getVal(req.body.batchNumber) || "").trim();
+        payload.batchNumber = val || null;
       }
 
       if (req.file) {
@@ -9128,6 +9199,13 @@ export class StockController {
               row.EAN ||
               "",
           ).trim();
+          const batchNumber = String(
+            row.batchNumber ||
+              row["Batch Number"] ||
+              row.batch ||
+              row.Batch ||
+              "",
+          ).trim();
 
           if (!name) {
             errors.push(`Row ${index + 1}: Missing product name`);
@@ -9219,6 +9297,9 @@ export class StockController {
             if (manufacturerBarcode) {
               barcodePatch.manufacturerBarcode = manufacturerBarcode;
             }
+            if (batchNumber) {
+              barcodePatch.batchNumber = batchNumber;
+            }
             await StockProduct.findOneAndUpdate(
               { _id: existingProduct._id, org_id },
               { $set: barcodePatch },
@@ -9251,6 +9332,7 @@ export class StockController {
                 productType: "physical",
               },
             );
+            if (batchNumber) createdPayload.batchNumber = batchNumber;
             const created = await StockProduct.create(createdPayload);
             productId = String(created._id);
             createdCount += 1;
@@ -9264,6 +9346,7 @@ export class StockController {
               quantityAdded: currentQuantity,
               addedBy: actorId,
               note: "Bulk upload stock",
+              ...(batchNumber ? { batchNumber } : {}),
             });
           }
         } catch (rowError: any) {
@@ -9319,6 +9402,7 @@ export class StockController {
         expiryDate,
         expiryReminderDays,
         branchId,
+        batchNumber: bodyBatchNumber,
       } = req.body;
 
       if (!productId || Number(quantityAdded) <= 0) {
@@ -9412,6 +9496,13 @@ export class StockController {
         product.expiryReminderDays = Number(expiryReminderDays);
       }
 
+      const incomingBatch = String(bodyBatchNumber || "").trim();
+      if (incomingBatch) {
+        product.batchNumber = incomingBatch;
+      }
+      const batchNumber =
+        incomingBatch || String(product.batchNumber || "").trim();
+
       if (product.expiryEnabled && !product.expiryDate) {
         return res.status(400).json({
           success: false,
@@ -9448,6 +9539,7 @@ export class StockController {
         entryDate: req.body?.entryDate
           ? new Date(req.body.entryDate)
           : undefined,
+        ...(batchNumber ? { batchNumber } : {}),
       });
 
       if (locationId) {
@@ -10160,6 +10252,19 @@ export class StockController {
 
       const itemsTotal = await StockProduct.countDocuments(productQuery);
 
+      const supervisorId = supervisor ? String(supervisor) : undefined;
+      const counterIds = Array.isArray(assignedCounters)
+        ? assignedCounters.map(String)
+        : assignedCounters
+        ? [String(assignedCounters)]
+        : [];
+      const team = Array.isArray(req.body.team)
+        ? normalizeStockCheckTeam(req.body.team)
+        : effectiveStockCheckTeam({
+            supervisor: supervisorId,
+            assignedCounters: counterIds,
+          });
+
       const stockCheck = await StockCheck.create({
         org_id,
         stockCheckNumber: generateDocumentNumber("SC"),
@@ -10168,12 +10273,8 @@ export class StockController {
         checkType,
         status: "draft",
         createdBy,
-        supervisor: supervisor ? String(supervisor) : undefined,
-        assignedCounters: Array.isArray(assignedCounters)
-          ? assignedCounters.map(String)
-          : assignedCounters
-          ? [String(assignedCounters)]
-          : [],
+        team,
+        ...legacyFieldsFromTeam(team),
         categories: selectedCategories,
         itemsTotal,
         itemsCounted: 0,
@@ -10215,12 +10316,14 @@ export class StockController {
       const warehouseIds = [
         String(stockCheck.warehouseId || stockCheck.warehouse?._id || ""),
       ].filter(Boolean);
+      const team = effectiveStockCheckTeam(stockCheck);
       const userIds = toValidObjectIds([
         stockCheck.createdBy,
         stockCheck.supervisor,
         ...(Array.isArray(stockCheck.assignedCounters)
           ? stockCheck.assignedCounters
           : []),
+        ...team.map((member) => member.userId),
       ]);
 
       const [warehouses, users] = await Promise.all([
@@ -10229,7 +10332,7 @@ export class StockController {
           .lean(),
         userIds.length
           ? User.find({ org_id, _id: { $in: userIds } })
-              .select("firstName lastName email")
+              .select(STOCK_CHECK_USER_FIELDS)
               .lean()
           : Promise.resolve([]),
       ]);
@@ -10261,6 +10364,14 @@ export class StockController {
             ? stockCheck.assignedCounters.map(
                 (counter) => userMap.get(String(counter)) || counter,
               )
+            : [],
+          team: team.map((member) => ({
+            userId: member.userId,
+            role: member.role,
+            user: userMap.get(member.userId) || null,
+          })),
+          selectedProductIds: Array.isArray(stockCheck.selectedProductIds)
+            ? stockCheck.selectedProductIds
             : [],
         },
       });
@@ -10298,6 +10409,7 @@ export class StockController {
             productId: String(item.productId || "").trim(),
             productName: item.productName ? String(item.productName) : undefined,
             categoryId: item.categoryId ? String(item.categoryId) : undefined,
+            batchNumber: item.batchNumber ? String(item.batchNumber) : undefined,
             expiryDate: item.expiryDate ? new Date(item.expiryDate) : undefined,
             warehouseQuantity: Number(item.warehouseQuantity || 0),
             expectedQuantity,
@@ -10336,6 +10448,39 @@ export class StockController {
       }
       if (Array.isArray(assignedCounters)) {
         update.assignedCounters = assignedCounters.map(String);
+      }
+
+      // Team with roles. The legacy supervisor / assignedCounters fields follow it.
+      if (Array.isArray(req.body.team)) {
+        const team = normalizeStockCheckTeam(req.body.team);
+        update.team = team;
+        const legacy = legacyFieldsFromTeam(team);
+        update.assignedCounters = legacy.assignedCounters;
+        update.supervisor = legacy.supervisor || "";
+      }
+
+      // Products picked for this check. An empty list means "everything in scope".
+      if (Array.isArray(req.body.selectedProductIds)) {
+        const selectedProductIds = toValidObjectIds(
+          req.body.selectedProductIds.map(String),
+        );
+        update.selectedProductIds = selectedProductIds;
+
+        if (selectedProductIds.length) {
+          update.itemsTotal = selectedProductIds.length;
+        } else {
+          const existing = await StockCheck.findOne({
+            _id: stockCheckId,
+            org_id,
+          })
+            .select("categories")
+            .lean();
+          const scope: any = { org_id, isActive: { $ne: false } };
+          if (existing?.categories?.length) {
+            scope.category = { $in: existing.categories };
+          }
+          update.itemsTotal = await StockProduct.countDocuments(scope);
+        }
       }
 
       const stockCheck = await StockCheck.findOneAndUpdate(

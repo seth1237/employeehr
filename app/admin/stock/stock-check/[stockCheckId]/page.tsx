@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { useParams, useRouter } from "next/navigation"
 import API_URL from "@/lib/apiBase"
@@ -9,12 +9,17 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { PageLoadingSkeleton } from "@/components/admin/ui/page-states"
+import { StockCheckSheetPanel } from "@/components/admin/stock/stock-check-sheet-panel"
 
 interface StockCheckUserRef {
   _id: string
   firstName?: string
   lastName?: string
   email?: string
+  phone?: string
+  position?: string
+  department?: string
+  employee_id?: string
 }
 
 interface Warehouse {
@@ -39,6 +44,9 @@ interface StockCheck {
   endTime?: string
   createdAt: string
   notes?: string
+  categories?: string[]
+  team?: Array<{ userId: string; role: string; user?: StockCheckUserRef | null }>
+  selectedProductIds?: string[]
 }
 
 function getUserDisplayName(user?: StockCheckUserRef | string | null): string {
@@ -65,9 +73,9 @@ export default function StockCheckDetailsPage() {
     [],
   )
 
-  useEffect(() => {
-    const loadStockCheck = async () => {
-      setLoading(true)
+  const loadStockCheck = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!opts?.silent) setLoading(true)
       try {
         const response = await fetch(
           `${API_URL}/api/stock/stock-checks/${stockCheckId}`,
@@ -75,21 +83,30 @@ export default function StockCheckDetailsPage() {
         )
         const json = await response.json()
         if (!response.ok) {
+          if (opts?.silent) return
           window.alert(json.message || "Stock check not found")
           router.replace("/admin/stock/stock-check")
           return
         }
         setStockCheck(json.data)
       } catch {
+        if (opts?.silent) return
         window.alert("Failed to load stock check")
         router.replace("/admin/stock/stock-check")
       } finally {
-        setLoading(false)
+        if (!opts?.silent) setLoading(false)
       }
-    }
+    },
+    [headers, stockCheckId, router],
+  )
 
+  useEffect(() => {
     loadStockCheck()
-  }, [headers, stockCheckId, router])
+  }, [loadStockCheck])
+
+  const refreshSilently = useCallback(() => {
+    void loadStockCheck({ silent: true })
+  }, [loadStockCheck])
 
   const closeStockCheck = async () => {
     if (!stockCheck) return
@@ -225,6 +242,12 @@ export default function StockCheckDetailsPage() {
           </CardContent>
         </Card>
       </div>
+
+      <StockCheckSheetPanel
+        key={stockCheck._id}
+        stockCheck={stockCheck}
+        onChanged={refreshSilently}
+      />
     </div>
   )
 }

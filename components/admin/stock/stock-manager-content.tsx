@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, useRef } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import Link from "next/link";
 import API_URL from "@/lib/apiBase";
 import { getToken, getUser } from "@/lib/auth";
@@ -11,7 +11,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
@@ -43,8 +42,10 @@ import type {
 } from "@/lib/stock-document-pdf";
 import { STOCK_VIEW_FETCHES } from "@/lib/stock-view-fetch";
 import { stockApi } from "@/lib/api";
-import { BarcodeScanField } from "@/components/stock/barcode-scan-field";
-import { printProductLabels } from "@/components/stock/barcode-print";
+import {
+  AddInventoryTools,
+  type ScannedStockProduct,
+} from "./add-inventory-tools";
 const CategoriesManager = dynamic(
   () =>
     import("./categories-manager").then((m) => ({
@@ -107,6 +108,7 @@ interface Product {
   sku?: string;
   barcode?: string;
   manufacturerBarcode?: string;
+  batchNumber?: string;
   category: string;
   startingPrice: number;
   sellingPrice: number;
@@ -163,6 +165,7 @@ interface StockEntry {
   outsourcedCompany?: string;
   addedBy: string;
   note?: string;
+  batchNumber?: string;
   entryDate?: string;
   createdAt: string;
 }
@@ -260,39 +263,17 @@ export function StockManagerContent({ view }: { view: StockView }) {
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [manufacturers, setManufacturers] = useState<any[]>([]);
 
-  const [selectedImage, setSelectedImage] = useState<File | null>(null);
   const [categoryForm, setCategoryForm] = useState({
     name: "",
     description: "",
   });
   const [categoryMode, setCategoryMode] = useState<"main" | "sub">("main");
   const [categoryParentId, setCategoryParentId] = useState("none");
-  const [productForm, setProductForm] = useState({
-    name: "",
-    category: "",
-    startingPrice: "",
-    sellingPrice: "",
-    minAlertQuantity: "",
-    currentQuantity: "0",
-    assignedUsers: [] as string[],
-    isOutsourced: false,
-    taxable: false,
-    taxRate: "16",
-    expiryEnabled: false,
-    expiryDate: "",
-    expiryReminderDays: "7",
-    productType: "physical" as "physical" | "service",
-    isRecurring: false,
-    intervalDays: "",
-    manufacturer: "none",
-    description: "",
-    sku: "",
-    manufacturerBarcode: "",
-  });
   const [stockForm, setStockForm] = useState({
     productId: "",
     quantityAdded: "",
     note: "",
+    batchNumber: "",
     outsourcedOnly: false,
     isOutsourced: false,
     outsourcedCompany: "",
@@ -317,12 +298,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
   const [saleItems, setSaleItems] = useState<QuotationItem[]>([]);
   const [clientSearch, setClientSearch] = useState("");
   const [showNewClientForm, setShowNewClientForm] = useState(false);
-  const productsFileRef = useRef<HTMLInputElement | null>(null);
-  const [uploadingProducts, setUploadingProducts] = useState(false);
-  const [bulkProductBranchId, setBulkProductBranchId] = useState("");
-  const [productBranchId, setProductBranchId] = useState("");
-  const [scannedProduct, setScannedProduct] = useState<Product | null>(null);
-  const [generatingBarcodes, setGeneratingBarcodes] = useState(false);
+  const [stockProductQuery, setStockProductQuery] = useState("");
   const skipInventoryWork = view === "wms";
 
   const filteredClientSuggestions = useMemo(() => {
@@ -414,6 +390,13 @@ export function StockManagerContent({ view }: { view: StockView }) {
   const secondarySoftColor = hexToRgba(secondaryColor, 0.08);
   const primaryBorderColor = hexToRgba(primaryColor, 0.18);
 
+  const fetchAllRef = useRef<
+    ((opts?: { silent?: boolean }) => Promise<void>) | null
+  >(null);
+  const refreshInventorySilently = useCallback(() => {
+    void fetchAllRef.current?.({ silent: true });
+  }, []);
+
   const fetchAll = async (opts?: { silent?: boolean }) => {
     const silent = startDataLoad(opts, setLoading, setRefreshing);
     try {
@@ -494,6 +477,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
       finishDataLoad(silent, setLoading, setRefreshing);
     }
   };
+  fetchAllRef.current = fetchAll;
 
   useEffect(() => {
     fetchAll();
@@ -820,6 +804,26 @@ export function StockManagerContent({ view }: { view: StockView }) {
     );
   };
 
+  const categoryOptions = useMemo(
+    () =>
+      categories.map((category) => ({
+        id: category._id,
+        label: getCategoryPath(category._id),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [categories],
+  );
+
+  const handleInventoryScan = useCallback((product: ScannedStockProduct) => {
+    setStockForm((prev) => ({
+      ...prev,
+      productId: product._id,
+      batchNumber:
+        product.batchNumber ||
+        (prev.productId === product._id ? prev.batchNumber : ""),
+    }));
+  }, []);
+
   const normalizedSalesSearch = salesSearch.trim().toLowerCase();
   const normalizedInventorySearch = inventorySearch.trim().toLowerCase();
 
@@ -831,7 +835,9 @@ export function StockManagerContent({ view }: { view: StockView }) {
       "";
     return (
       product.name.toLowerCase().includes(query) ||
-      categoryName.toLowerCase().includes(query)
+      categoryName.toLowerCase().includes(query) ||
+      (product.sku || "").toLowerCase().includes(query) ||
+      (product.batchNumber || "").toLowerCase().includes(query)
     );
   };
 
@@ -907,7 +913,8 @@ export function StockManagerContent({ view }: { view: StockView }) {
       if (!query) return true;
       return (
         product.name.toLowerCase().includes(query) ||
-        (product.sku || "").toLowerCase().includes(query)
+        (product.sku || "").toLowerCase().includes(query) ||
+        (product.batchNumber || "").toLowerCase().includes(query)
       );
     });
 
@@ -1976,104 +1983,6 @@ export function StockManagerContent({ view }: { view: StockView }) {
     }
   };
 
-  const createProduct = async () => {
-    if (
-      branches.length > 0 &&
-      Number(productForm.currentQuantity || 0) > 0 &&
-      !productBranchId
-    ) {
-      toast({
-        title: "Branch required",
-        description: "Select the branch for initial stock.",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    const formData = new FormData();
-
-    // Explicitly add fields to avoid double-appending from productForm
-    formData.append("name", productForm.name);
-    formData.append("category", productForm.category);
-    formData.append("buyingPrice", String(productForm.startingPrice));
-    formData.append("sellingPrice", String(productForm.sellingPrice));
-    formData.append("minAlertQuantity", String(productForm.minAlertQuantity));
-    formData.append(
-      "currentQuantity",
-      String(productForm.currentQuantity || 0),
-    );
-    formData.append("isOutsourced", String(productForm.isOutsourced));
-    formData.append("taxable", String(productForm.taxable));
-    formData.append("taxRate", String(productForm.taxRate || 16));
-    formData.append("expiryEnabled", String(productForm.expiryEnabled));
-    formData.append("expiryDate", productForm.expiryDate || "");
-    formData.append(
-      "expiryReminderDays",
-      String(productForm.expiryReminderDays || 0),
-    );
-    formData.append("productType", productForm.productType);
-    formData.append("isRecurring", String(productForm.isRecurring));
-    formData.append("intervalDays", String(productForm.intervalDays || 0));
-    formData.append("manufacturer", productForm.manufacturer || "");
-    formData.append("branchId", productBranchId || "");
-    formData.append("description", productForm.description || "");
-    formData.append("sku", productForm.sku || "");
-    formData.append("manufacturerBarcode", productForm.manufacturerBarcode || "");
-
-    if (productForm.assignedUsers?.length > 0) {
-      productForm.assignedUsers.forEach((userId) =>
-        formData.append("assignedUsers[]", userId),
-      );
-    }
-
-    if (selectedImage) {
-      formData.append("image", selectedImage);
-    }
-
-    const response = await fetch(`${API_URL}/api/stock/products`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${getToken()}` },
-      body: formData,
-    });
-    const result = await parseResponse<{ success: boolean; message?: string }>(
-      response,
-    );
-    if (!result.response.ok) {
-      toast({
-        title: "Product Error",
-        description: result.errorMessage || "Failed to create product",
-        variant: "destructive",
-      });
-      return;
-    }
-    setProductForm({
-      name: "",
-      category: "",
-      startingPrice: "",
-      sellingPrice: "",
-      minAlertQuantity: "",
-      currentQuantity: "0",
-      assignedUsers: [],
-      isOutsourced: false,
-      taxable: false,
-      taxRate: "16",
-      expiryEnabled: false,
-      expiryDate: "",
-      expiryReminderDays: "7",
-      productType: "physical",
-      isRecurring: false,
-      intervalDays: "",
-      manufacturer: "none",
-      description: "",
-      sku: "",
-      manufacturerBarcode: "",
-    });
-    setSelectedImage(null);
-    setProductBranchId("");
-    toast({ title: "Success", description: "Product created" });
-    fetchAll({ silent: true });
-  };
-
   const addStock = async () => {
     const response = await fetch(`${API_URL}/api/stock/add`, {
       method: "POST",
@@ -2094,6 +2003,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
           stockForm.backdateEnabled && stockForm.entryDate
             ? stockForm.entryDate
             : undefined,
+        batchNumber: stockForm.batchNumber || undefined,
       }),
     });
     const result = await parseResponse<{ success: boolean; message?: string }>(
@@ -2107,10 +2017,12 @@ export function StockManagerContent({ view }: { view: StockView }) {
       });
       return;
     }
+    setStockProductQuery("");
     setStockForm({
       productId: "",
       quantityAdded: "",
       note: "",
+      batchNumber: "",
       outsourcedOnly: false,
       isOutsourced: false,
       outsourcedCompany: "",
@@ -2636,102 +2548,22 @@ export function StockManagerContent({ view }: { view: StockView }) {
   return (
     <div className="space-y-6">
       {view === "add-inventory" && (
-        <>
-          <h1 className="text-2xl font-bold">Add Inventory</h1>
-          <Card>
-            <CardHeader>
-              <CardTitle>Barcodes</CardTitle>
-            </CardHeader>
-            <CardContent className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
-              <div className="space-y-3">
-                <BarcodeScanField
-                  label="Scan to confirm a product"
-                  onCode={async (code) => {
-                    try {
-                      const result = await stockApi.lookupProductByCode(code, "confirm");
-                      const product = result.data;
-                      setScannedProduct(product);
-                      setStockForm((prev) => ({ ...prev, productId: product._id }));
-                      toast({
-                        title: product.name,
-                        description: `${product.sku || code} · ${product.currentQuantity ?? 0} on hand`,
-                      });
-                    } catch (error: any) {
-                      setScannedProduct(null);
-                      toast({
-                        title: "Unknown barcode",
-                        description: error.message || "No product for this code",
-                        variant: "destructive",
-                      });
-                      throw error;
-                    }
-                  }}
-                />
-                {scannedProduct ? (
-                  <div className="rounded-lg border p-3 text-sm">
-                    <p className="font-medium">{scannedProduct.name}</p>
-                    <p className="text-muted-foreground">
-                      SKU {scannedProduct.sku || "—"} · {scannedProduct.currentQuantity} in stock
-                    </p>
-                    {scannedProduct.sku ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="mt-2"
-                        onClick={() =>
-                          void printProductLabels(scannedProduct, 1).catch((error) =>
-                            toast({
-                              title: "Could not print",
-                              description: error.message,
-                              variant: "destructive",
-                            }),
-                          )
-                        }
-                      >
-                        Print 1 label
-                      </Button>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-              <div className="space-y-2">
+        <div className="flex flex-col gap-5">
+          <AddInventoryTools
+            primaryColor={primaryColor}
+            categoryOptions={categoryOptions}
+            branches={branches}
+            manufacturers={manufacturers}
+            onProductScanned={handleInventoryScan}
+            onChanged={refreshInventorySilently}
+          />
+          <div className="grid gap-5 lg:grid-cols-2">
+            <Card className="shadow-sm">
+              <CardHeader className="border-b bg-muted/30 pb-3">
+                <CardTitle className="text-base">Create Category</CardTitle>
                 <p className="text-sm text-muted-foreground">
-                  Physical products get a Code 128 SKU automatically. Generate any that were added before barcodes.
+                  Add a product group, or a sub-category under an existing one.
                 </p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={generatingBarcodes}
-                  onClick={async () => {
-                    setGeneratingBarcodes(true);
-                    try {
-                      const result = await stockApi.generateMissingBarcodes();
-                      toast({
-                        title: "Barcodes",
-                        description: result.message || "Done",
-                      });
-                      await fetchAll({ silent: true });
-                    } catch (error: any) {
-                      toast({
-                        title: "Could not generate barcodes",
-                        description: error.message,
-                        variant: "destructive",
-                      });
-                    } finally {
-                      setGeneratingBarcodes(false);
-                    }
-                  }}
-                >
-                  {generatingBarcodes ? "Generating…" : "Generate missing barcodes"}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-          <div className="grid gap-6 lg:grid-cols-2">
-            <Card>
-              <CardHeader>
-                <CardTitle>Create Category</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
                 <div>
@@ -2808,45 +2640,36 @@ export function StockManagerContent({ view }: { view: StockView }) {
               </CardContent>
             </Card>
 
-            <Card>
-              <CardHeader>
-                <CardTitle>Add Stock</CardTitle>
+            <Card className="shadow-sm lg:order-first">
+              <CardHeader className="border-b bg-muted/30 pb-3">
+                <CardTitle className="text-base">Add Stock</CardTitle>
+                <p className="text-sm text-muted-foreground">
+                  Receive quantity against an existing product. Scan from Barcodes if you need a scanner.
+                </p>
               </CardHeader>
-              <CardContent className="space-y-3">
-                <BarcodeScanField
-                  label="Scan to select product"
-                  onCode={async (code) => {
-                    try {
-                      const result = await stockApi.lookupProductByCode(code, "receive");
-                      const product = result.data;
-                      setStockForm((prev) => ({
-                        ...prev,
-                        productId: product._id,
-                        quantityAdded:
-                          prev.productId === product._id && prev.quantityAdded
-                            ? String(Number(prev.quantityAdded) + 1)
-                            : prev.quantityAdded || "1",
-                      }));
-                      toast({
-                        title: product.name,
-                        description: "Selected for receiving",
-                      });
-                    } catch (error: any) {
-                      toast({
-                        title: "Unknown barcode",
-                        description: error.message,
-                        variant: "destructive",
-                      });
-                      throw error;
+              <CardContent className="space-y-3 pt-4">
+                <div>
+                  <Label>Find product</Label>
+                  <Input
+                    value={stockProductQuery}
+                    onChange={(event) =>
+                      setStockProductQuery(event.target.value)
                     }
-                  }}
-                />
+                    placeholder="Search by name, SKU, or batch"
+                  />
+                </div>
                 <div>
                   <Label>Product</Label>
                   <Select
                     value={stockForm.productId}
                     onValueChange={(value) =>
-                      setStockForm((prev) => ({ ...prev, productId: value }))
+                      setStockForm((prev) => ({
+                        ...prev,
+                        productId: value,
+                        batchNumber:
+                          products.find((product) => product._id === value)
+                            ?.batchNumber || "",
+                      }))
                     }
                   >
                     <SelectTrigger>
@@ -2859,9 +2682,23 @@ export function StockManagerContent({ view }: { view: StockView }) {
                             ? Boolean(product.isOutsourced)
                             : true,
                         )
+                        .filter((product) => {
+                          const query = stockProductQuery.trim().toLowerCase();
+                          if (!query) return true;
+                          return (
+                            product.name.toLowerCase().includes(query) ||
+                            (product.sku || "").toLowerCase().includes(query) ||
+                            (product.batchNumber || "")
+                              .toLowerCase()
+                              .includes(query)
+                          );
+                        })
                         .map((product) => (
                           <SelectItem key={product._id} value={product._id}>
                             {product.name}
+                            {product.batchNumber
+                              ? ` · ${product.batchNumber}`
+                              : ""}
                           </SelectItem>
                         ))}
                     </SelectContent>
@@ -2880,6 +2717,19 @@ export function StockManagerContent({ view }: { view: StockView }) {
                   />
                   <span>Outsourced products only</span>
                 </label>
+                <div>
+                  <Label>Batch Number</Label>
+                  <Input
+                    value={stockForm.batchNumber}
+                    onChange={(event) =>
+                      setStockForm((prev) => ({
+                        ...prev,
+                        batchNumber: event.target.value,
+                      }))
+                    }
+                    placeholder="Lot / batch identifier"
+                  />
+                </div>
                 <div>
                   <Label>Quantity Added</Label>
                   <Input
@@ -3038,538 +2888,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
               </CardContent>
             </Card>
           </div>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Bulk Upload Products</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <p className="text-sm">
-                Download sample CSV, fill rows and upload. Required columns:{" "}
-                <strong>
-                  Product Name, Category, Buying Price, Selling Price, Current
-                  Quantity
-                </strong>{" "}
-                (or{" "}
-                <strong>
-                  name, category, buyingPrice, sellingPrice, currentQuantity
-                </strong>
-                ).
-                {branches.length > 0
-                  ? " Select a branch only when rows include stock quantities greater than 0."
-                  : ""}
-              </p>
-              {branches.length > 0 ? (
-                <div className="max-w-sm">
-                  <Label>Branch for uploaded stock</Label>
-                  <Select
-                    value={bulkProductBranchId || "none"}
-                    onValueChange={(value) =>
-                      setBulkProductBranchId(value === "none" ? "" : value)
-                    }
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select branch" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">Select branch</SelectItem>
-                      {branches.map((branch) => (
-                        <SelectItem key={branch._id} value={branch._id}>
-                          {branch.name} ({branch.code})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : null}
-              <div className="flex items-center gap-3">
-                <a
-                  className="text-sm text-primary underline"
-                  href="/static/sample-products.csv"
-                  download
-                >
-                  Download sample CSV
-                </a>
-                <input
-                  ref={productsFileRef}
-                  type="file"
-                  accept=".csv"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files && e.target.files[0];
-                    if (!file) return;
-                    try {
-                      setUploadingProducts(true);
-                      const formData = new FormData();
-                      formData.append("file", file);
-                      if (bulkProductBranchId)
-                        formData.append("branchId", bulkProductBranchId);
-                      const response = await fetch(
-                        `${API_URL}/api/stock/products/bulk`,
-                        {
-                          method: "POST",
-                          headers: { Authorization: `Bearer ${getToken()}` },
-                          body: formData,
-                        },
-                      );
-                      const rawText = await response.text();
-                      let payload: {
-                        success?: boolean;
-                        message?: string;
-                        data?: {
-                          createdCount?: number;
-                          updatedCount?: number;
-                          errorCount?: number;
-                          errors?: string[];
-                        };
-                      } | null = null;
-                      if (rawText.trim()) {
-                        try {
-                          payload = JSON.parse(rawText);
-                        } catch {
-                          throw new Error(
-                            response.ok
-                              ? "Server returned an invalid response"
-                              : rawText.slice(0, 180) ||
-                                  `Upload failed (HTTP ${response.status})`,
-                          );
-                        }
-                      } else if (!response.ok) {
-                        throw new Error(
-                          `Upload failed (HTTP ${response.status}${response.statusText ? `: ${response.statusText}` : ""})`,
-                        );
-                      } else {
-                        throw new Error("Server returned an empty response");
-                      }
-
-                      if (!response.ok) {
-                        throw new Error(
-                          payload?.message ||
-                            `Upload failed (HTTP ${response.status})`,
-                        );
-                      }
-
-                      const errorCount = Number(payload?.data?.errorCount || 0);
-                      const errors = payload?.data?.errors || [];
-                      toast({
-                        title: payload?.message || "Upload complete",
-                        description:
-                          errorCount > 0
-                            ? errors.slice(0, 3).join(" · ") ||
-                              `${errorCount} row(s) had errors`
-                            : undefined,
-                        variant: errorCount > 0 ? "destructive" : undefined,
-                      });
-                      await fetchAll({ silent: true });
-                    } catch (err: any) {
-                      toast({
-                        title: "Upload failed",
-                        description: err?.message || String(err),
-                        variant: "destructive",
-                      });
-                    } finally {
-                      setUploadingProducts(false);
-                      if (productsFileRef.current)
-                        productsFileRef.current.value = "";
-                    }
-                  }}
-                />
-                <Button
-                  onClick={() => productsFileRef.current?.click()}
-                  disabled={uploadingProducts}
-                  size="sm"
-                >
-                  {uploadingProducts ? "Uploading..." : "Upload CSV"}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Create Product</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                <div className="md:col-span-2 lg:col-span-3 pb-3 border-b mb-2">
-                  <Label className="text-xs uppercase font-bold text-muted-foreground mb-3 block">
-                    Category Type
-                  </Label>
-                  <div className="flex gap-6">
-                    <label className="flex items-center gap-2 cursor-pointer group">
-                      <div
-                        className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${productForm.productType === "physical" ? "border-primary" : "border-muted-foreground"}`}
-                      >
-                        {productForm.productType === "physical" && (
-                          <div className="w-2 h-2 rounded-full bg-primary" />
-                        )}
-                      </div>
-                      <input
-                        type="radio"
-                        className="hidden"
-                        checked={productForm.productType === "physical"}
-                        onChange={() =>
-                          setProductForm((prev) => ({
-                            ...prev,
-                            productType: "physical",
-                          }))
-                        }
-                      />
-                      <span
-                        className={`text-sm font-medium ${productForm.productType === "physical" ? "text-foreground" : "text-muted-foreground"}`}
-                      >
-                        Physical Product
-                      </span>
-                    </label>
-                    <label className="flex items-center gap-2 cursor-pointer group">
-                      <div
-                        className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${productForm.productType === "service" ? "border-primary" : "border-muted-foreground"}`}
-                      >
-                        {productForm.productType === "service" && (
-                          <div className="w-2 h-2 rounded-full bg-primary" />
-                        )}
-                      </div>
-                      <input
-                        type="radio"
-                        className="hidden"
-                        checked={productForm.productType === "service"}
-                        onChange={() =>
-                          setProductForm((prev) => ({
-                            ...prev,
-                            productType: "service",
-                          }))
-                        }
-                      />
-                      <span
-                        className={`text-sm font-medium ${productForm.productType === "service" ? "text-foreground" : "text-muted-foreground"}`}
-                      >
-                        Professional Service
-                      </span>
-                    </label>
-                  </div>
-                </div>
-
-                <div>
-                  <Label>Name</Label>
-                  <Input
-                    value={productForm.name}
-                    onChange={(event) =>
-                      setProductForm((prev) => ({
-                        ...prev,
-                        name: event.target.value,
-                      }))
-                    }
-                  />
-                </div>
-                {productForm.productType === "physical" ? (
-                  <>
-                    <div>
-                      <Label>SKU (optional)</Label>
-                      <Input
-                        value={productForm.sku}
-                        onChange={(event) =>
-                          setProductForm((prev) => ({
-                            ...prev,
-                            sku: event.target.value,
-                          }))
-                        }
-                        placeholder="Auto-generated on save"
-                      />
-                    </div>
-                    <div>
-                      <Label>Manufacturer barcode (optional)</Label>
-                      <Input
-                        value={productForm.manufacturerBarcode}
-                        onChange={(event) =>
-                          setProductForm((prev) => ({
-                            ...prev,
-                            manufacturerBarcode: event.target.value,
-                          }))
-                        }
-                        placeholder="Supplier EAN / UPC"
-                      />
-                    </div>
-                  </>
-                ) : null}
-                <div>
-                  <Label>Category</Label>
-                  <Select
-                    value={productForm.category}
-                    onValueChange={(value) =>
-                      setProductForm((prev) => ({ ...prev, category: value }))
-                    }
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select category" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {categories.map((category) => (
-                        <SelectItem key={category._id} value={category._id}>
-                          {getCategoryPath(category._id)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div>
-                  <Label>Buying Price</Label>
-                  <Input
-                    type="number"
-                    min="0"
-                    value={productForm.startingPrice}
-                    onChange={(event) =>
-                      setProductForm((prev) => ({
-                        ...prev,
-                        startingPrice: event.target.value,
-                      }))
-                    }
-                  />
-                </div>
-                <div>
-                  <Label>Selling Price</Label>
-                  <Input
-                    type="number"
-                    min="0"
-                    value={productForm.sellingPrice}
-                    onChange={(event) =>
-                      setProductForm((prev) => ({
-                        ...prev,
-                        sellingPrice: event.target.value,
-                      }))
-                    }
-                  />
-                </div>
-                <div>
-                  <Label>Minimum Product Alert</Label>
-                  <Input
-                    type="number"
-                    min="0"
-                    value={productForm.minAlertQuantity}
-                    onChange={(event) =>
-                      setProductForm((prev) => ({
-                        ...prev,
-                        minAlertQuantity: event.target.value,
-                      }))
-                    }
-                  />
-                </div>
-                <div>
-                  <Label>Initial Stock</Label>
-                  <Input
-                    type="number"
-                    min="0"
-                    value={productForm.currentQuantity}
-                    onChange={(event) =>
-                      setProductForm((prev) => ({
-                        ...prev,
-                        currentQuantity: event.target.value,
-                      }))
-                    }
-                  />
-                </div>
-                <div className="md:col-span-2 lg:col-span-3">
-                  <Label>Product Description / Scope of Work (Optional)</Label>
-                  <Textarea
-                    placeholder="Enter detailed description or bullet points for this product/service..."
-                    value={productForm.description || ""}
-                    onChange={(event) =>
-                      setProductForm((prev) => ({
-                        ...prev,
-                        description: event.target.value,
-                      }))
-                    }
-                    rows={3}
-                    className="mt-1"
-                  />
-                </div>
-                <div>
-                  <Label>Product Image (Optional)</Label>
-                  <Input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) =>
-                      setSelectedImage(e.target.files?.[0] || null)
-                    }
-                  />
-                </div>
-                {branches.length > 0 &&
-                Number(productForm.currentQuantity || 0) > 0 ? (
-                  <div>
-                    <Label>Branch for initial stock</Label>
-                    <Select
-                      value={productBranchId || "none"}
-                      onValueChange={(value) =>
-                        setProductBranchId(value === "none" ? "" : value)
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder="Select branch" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">Select branch</SelectItem>
-                        {branches.map((branch) => (
-                          <SelectItem key={branch._id} value={branch._id}>
-                            {branch.name} ({branch.code})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                ) : null}
-                <div>
-                  <Label>Manufacturer / Source</Label>
-                  <Select
-                    value={productForm.manufacturer || ""}
-                    onValueChange={(val) =>
-                      setProductForm((prev) => ({ ...prev, manufacturer: val }))
-                    }
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select source" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">None</SelectItem>
-                      {manufacturers.map((m) => (
-                        <SelectItem key={m._id} value={m._id}>
-                          {m.companyName} ({m.type})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                {productForm.productType === "service" && (
-                  <div className="md:col-span-2 lg:col-span-3 bg-muted/30 p-3 rounded-md border flex items-center gap-6">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <Checkbox
-                        checked={productForm.isRecurring}
-                        onCheckedChange={(value) =>
-                          setProductForm((prev) => ({
-                            ...prev,
-                            isRecurring: !!value,
-                          }))
-                        }
-                      />
-                      <span className="text-sm font-medium">
-                        Recurring Service (Maintenance/Renewing)
-                      </span>
-                    </label>
-                    {productForm.isRecurring && (
-                      <div className="flex items-center gap-2">
-                        <Label className="mt-0">Renew Every:</Label>
-                        <Input
-                          type="number"
-                          className="w-20"
-                          placeholder="Days"
-                          value={productForm.intervalDays}
-                          onChange={(e) =>
-                            setProductForm((prev) => ({
-                              ...prev,
-                              intervalDays: e.target.value,
-                            }))
-                          }
-                        />
-                        <span className="text-xs text-muted-foreground">
-                          Days
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-3 border rounded-md p-3">
-                <label className="flex items-center gap-2 text-sm">
-                  <Checkbox
-                    checked={productForm.isOutsourced}
-                    onCheckedChange={(value) =>
-                      setProductForm((prev) => ({
-                        ...prev,
-                        isOutsourced: Boolean(value),
-                      }))
-                    }
-                  />
-                  <span>Mark product as outsourced</span>
-                </label>
-                <label className="flex items-center gap-2 text-sm">
-                  <Checkbox
-                    checked={productForm.taxable}
-                    onCheckedChange={(value) =>
-                      setProductForm((prev) => ({
-                        ...prev,
-                        taxable: Boolean(value),
-                      }))
-                    }
-                  />
-                  <span>Product is taxable (VAT)</span>
-                </label>
-                {productForm.taxable ? (
-                  <div>
-                    <Label>Tax rate (%)</Label>
-                    <Input
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={productForm.taxRate}
-                      onChange={(event) =>
-                        setProductForm((prev) => ({
-                          ...prev,
-                          taxRate: event.target.value,
-                        }))
-                      }
-                    />
-                  </div>
-                ) : null}
-                <label className="flex items-center gap-2 text-sm">
-                  <Checkbox
-                    checked={productForm.expiryEnabled}
-                    onCheckedChange={(value) =>
-                      setProductForm((prev) => ({
-                        ...prev,
-                        expiryEnabled: Boolean(value),
-                        expiryDate: value ? prev.expiryDate : "",
-                      }))
-                    }
-                  />
-                  <span>Enable expiry checker for this product</span>
-                </label>
-
-                {productForm.expiryEnabled && (
-                  <div className="grid gap-4 md:grid-cols-2">
-                    <div>
-                      <Label>Expiry Date</Label>
-                      <Input
-                        type="date"
-                        value={productForm.expiryDate}
-                        onChange={(event) =>
-                          setProductForm((prev) => ({
-                            ...prev,
-                            expiryDate: event.target.value,
-                          }))
-                        }
-                      />
-                    </div>
-                    <div>
-                      <Label>Reminder Days Before Expiry</Label>
-                      <Input
-                        type="number"
-                        min="0"
-                        value={productForm.expiryReminderDays}
-                        onChange={(event) =>
-                          setProductForm((prev) => ({
-                            ...prev,
-                            expiryReminderDays: event.target.value,
-                          }))
-                        }
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <Button onClick={createProduct}>Create Product</Button>
-            </CardContent>
-          </Card>
-        </>
+        </div>
       )}
 
       {view === "sales" && (
@@ -4676,6 +3995,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
                         <tr className="text-left border-b">
                           <th className="py-2">Product</th>
                             <th className="py-2">SKU</th>
+                            <th className="py-2">Batch</th>
                             <th className="py-2">Category</th>
                           {shouldIncludeUnassignedColumn && (
                             <th className="py-2">No Branch</th>
@@ -4702,6 +4022,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
                           <tr key={product._id} className="border-b">
                             <td className="py-2">{product.name}</td>
                             <td className="py-2 font-mono text-xs">{product.sku || "—"}</td>
+                            <td className="py-2 font-mono text-xs">{product.batchNumber || "—"}</td>
                             <td className="py-2">
                               {product.categoryDetails?.name
                                 ? getCategoryPath(product.category)
@@ -4773,6 +4094,7 @@ export function StockManagerContent({ view }: { view: StockView }) {
                   sku: p.sku,
                   barcode: p.barcode,
                   manufacturerBarcode: p.manufacturerBarcode,
+                  batchNumber: p.batchNumber,
                   unitPrice: p.sellingPrice,
                   quantity: p.currentQuantity,
                   reorderLevel: p.minAlertQuantity,
@@ -6193,10 +5515,13 @@ export function StockManagerContent({ view }: { view: StockView }) {
                     <thead className="bg-muted/50 text-left text-[11px] uppercase tracking-wide text-muted-foreground">
                       <tr className="border-b">
                         <th className="px-3 py-3 font-medium w-[16%]">Date</th>
-                        <th className="px-3 py-3 font-medium w-[20%]">
+                        <th className="px-3 py-3 font-medium w-[18%]">
                           Product
                         </th>
-                        <th className="px-3 py-3 font-medium w-[15%]">
+                        <th className="px-3 py-3 font-medium w-[12%]">
+                          Batch
+                        </th>
+                        <th className="px-3 py-3 font-medium w-[13%]">
                           Branch
                         </th>
                         <th className="px-3 py-3 font-medium w-[10%]">Qty</th>
@@ -6229,6 +5554,12 @@ export function StockManagerContent({ view }: { view: StockView }) {
                           >
                             {productNameById.get(entry.productId) ||
                               entry.productId}
+                          </td>
+                          <td
+                            className="px-3 py-2 align-top font-mono text-[11px] truncate"
+                            title={entry.batchNumber || "-"}
+                          >
+                            {entry.batchNumber || "-"}
                           </td>
                           <td
                             className="px-3 py-2 align-top truncate"

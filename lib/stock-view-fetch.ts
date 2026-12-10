@@ -14,8 +14,8 @@ export const STOCK_VIEW_FETCHES: Record<
   { keys: string[]; productsLite?: boolean }
 > = {
   "add-inventory": {
-    keys: ["categories", "products", "branches", "manufacturers"],
-    productsLite: true,
+    keys: ["categories", "products", "branches", "manufacturers", "branding"],
+    productsLite: false,
   },
   sales: {
     keys: [
@@ -45,7 +45,7 @@ export const STOCK_VIEW_FETCHES: Record<
       "manufacturers",
       "warehouseLocations",
     ],
-    productsLite: true,
+    productsLite: false,
   },
   analytics: {
     keys: ["categories", "products", "sales", "entries", "invoices", "quotations"],

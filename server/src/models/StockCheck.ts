@@ -23,10 +23,15 @@ export interface IStockCheck {
   supervisor?: string
   assignedCounters: string[]
   categories?: string[]
+  /** People conducting the check and the role each plays (counter, checker, recorder, witness...). */
+  team?: Array<{ userId: string; role: string }>
+  /** Products picked for this check. Empty means everything in scope. */
+  selectedProductIds?: string[]
   countedItems?: Array<{
     productId: string
     productName?: string
     categoryId?: string
+    batchNumber?: string
     expiryDate?: Date
     warehouseQuantity?: number
     expectedQuantity?: number
@@ -78,11 +83,20 @@ const stockCheckSchema = new Schema<IStockCheck>(
     supervisor: { type: String },
     assignedCounters: [{ type: String }],
     categories: [{ type: String }],
+    team: [
+      {
+        _id: false,
+        userId: { type: String, required: true },
+        role: { type: String, default: "counter", trim: true },
+      },
+    ],
+    selectedProductIds: [{ type: String }],
     countedItems: [
       {
         productId: { type: String, required: true },
         productName: { type: String },
         categoryId: { type: String },
+        batchNumber: { type: String },
         expiryDate: { type: Date },
         warehouseQuantity: { type: Number, min: 0, default: 0 },
         expectedQuantity: { type: Number, min: 0, default: 0 },

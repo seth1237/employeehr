@@ -31,6 +31,7 @@ export interface IStockProduct {
   sku?: string
   barcode?: string
   manufacturerBarcode?: string
+  batchNumber?: string
   barcodeSymbology?: "code128" | "ean13" | "qr"
   labelsPrintedAt?: Date
   labelsPrintedCount?: number
@@ -69,6 +70,7 @@ const stockProductSchema = new Schema<IStockProduct>(
     sku: { type: String, trim: true, uppercase: true },
     barcode: { type: String, trim: true, uppercase: true },
     manufacturerBarcode: { type: String, trim: true },
+    batchNumber: { type: String, trim: true },
     barcodeSymbology: {
       type: String,
       enum: ["code128", "ean13", "qr"],
@@ -90,5 +92,6 @@ stockProductSchema.index({ org_id: 1, expiryEnabled: 1, expiryDate: 1 })
 stockProductSchema.index({ org_id: 1, sku: 1 }, { unique: true, sparse: true })
 stockProductSchema.index({ org_id: 1, barcode: 1 }, { unique: true, sparse: true })
 stockProductSchema.index({ org_id: 1, manufacturerBarcode: 1 }, { sparse: true })
+stockProductSchema.index({ org_id: 1, batchNumber: 1 }, { sparse: true })
 
 export const StockProduct = mongoose.model<IStockProduct>("StockProduct", stockProductSchema)

@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { PageLoadingSkeleton } from "@/components/admin/ui/page-states"
 import { BarcodeScanField } from "@/components/stock/barcode-scan-field"
+import { fetchStockCheckProducts } from "@/lib/stock-check-products"
 
 interface CountEntry {
   productId: string
@@ -35,6 +36,7 @@ interface StockCheck {
   createdAt: string
   updatedAt?: string
   categories?: string[]
+  selectedProductIds?: string[]
   countedItems?: CountEntry[]
 }
 
@@ -42,6 +44,7 @@ interface ProductRow {
   _id: string
   name: string
   sku?: string
+  batchNumber?: string
   currentQuantity: number
   expiryEnabled?: boolean
   expiryDate?: string | null
@@ -91,16 +94,19 @@ export default function StockCheckReviewPage() {
         const stockData = stockRes.data.data
         setStockCheck(stockData)
 
-        const categoryQuery = Array.isArray(stockData.categories) && stockData.categories.length
-          ? `&categoryIds=${stockData.categories.join(",")}`
-          : ""
+        // Products picked on the details page win; otherwise use the whole scope.
+        const { products: scopeProducts, error: productError } = await fetchStockCheckProducts({
+          warehouseId: stockData.warehouse._id,
+          categoryIds: Array.isArray(stockData.categories) && stockData.categories.length
+            ? stockData.categories
+            : undefined,
+          productIds: Array.isArray(stockData.selectedProductIds) && stockData.selectedProductIds.length
+            ? stockData.selectedProductIds
+            : undefined,
+        })
 
-        const productRes = await fetchJson(
-          `/api/stock/products?page=1&limit=100&warehouseId=${stockData.warehouse._id}${categoryQuery}`,
-        )
-
-        if (!productRes.response.ok || !productRes.data) {
-          window.alert(productRes.errorMessage || "Unable to load products for stock check")
+        if (productError && scopeProducts.length === 0) {
+          window.alert(productError || "Unable to load products for stock check")
           return
         }
 
@@ -108,16 +114,17 @@ export default function StockCheckReviewPage() {
           ? stockData.countedItems
           : []
 
-        const rows: ProductRow[] = (productRes.data.data || []).map((product: any) => {
+        const rows: ProductRow[] = scopeProducts.map((product) => {
           const expectedQuantity = Number(product.warehouseQuantity ?? product.currentQuantity ?? 0)
           const existing = existingCounts.find(
-            (item) => String(item.productId) === String(product._id),
+            (item: CountEntry) => String(item.productId) === String(product._id),
           )
           const countedQuantity = existing?.countedQuantity != null ? Number(existing.countedQuantity) : null
           return {
             _id: String(product._id),
             name: String(product.name || ""),
             sku: product.sku || "",
+            batchNumber: product.batchNumber || "",
             currentQuantity: Number(product.currentQuantity || 0),
             expiryEnabled: Boolean(product.expiryEnabled),
             expiryDate: product.expiryDate ? String(product.expiryDate) : null,
@@ -150,6 +157,7 @@ export default function StockCheckReviewPage() {
         productId: row._id,
         productName: row.name,
         categoryId: row.categoryDetails?._id,
+        batchNumber: row.batchNumber || undefined,
         expiryDate: row.expiryDate || undefined,
         warehouseQuantity: row.warehouseQuantity,
         expectedQuantity: row.expectedQuantity,
@@ -329,7 +337,13 @@ export default function StockCheckReviewPage() {
                 >
                   <div>
                     <p>{product.name}</p>
-                    {product.sku ? <p className="text-xs text-muted-foreground">{product.sku}</p> : null}
+                    {product.sku || product.batchNumber ? (
+                      <p className="text-xs text-muted-foreground">
+                        {[product.sku, product.batchNumber ? `Batch ${product.batchNumber}` : ""]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    ) : null}
                   </div>
                   <div>{product.categoryDetails?.name || "—"}</div>
                   <div>{product.expectedQuantity}</div>

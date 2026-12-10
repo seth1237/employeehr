@@ -13,7 +13,12 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useToast } from "@/hooks/use-toast"
-import { Download, Star, Trash2 } from "lucide-react"
+import { Download, FileText, Star, Trash2 } from "lucide-react"
+import {
+  machineCoverageLine,
+  machineMetaLine,
+  resolveUploadUrl,
+} from "@/lib/machine-display"
 import { jsPDF } from "jspdf"
 import {
   EngineerHeader,
@@ -540,8 +545,12 @@ export default function WorkOrderDetailPage() {
             <div className="min-w-0">
               <p className="truncate font-medium">{row.machine?.productName || "Machine"}</p>
               <p className="truncate text-xs text-muted-foreground">
-                {row.machine?.client?.name || "No client"}
-                {row.machine?.installationLocation ? ` · ${row.machine.installationLocation}` : ""}
+                {[
+                  row.machine?.client?.name || "No client",
+                  machineMetaLine(row.machine),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </p>
               <p className="mt-1 text-[11px] text-muted-foreground">
                 {formatWhen(row.scheduledDate || row.createdAt) || "Unscheduled"}
@@ -561,10 +570,19 @@ export default function WorkOrderDetailPage() {
               Covered · {covered[0].type?.toUpperCase()} {covered[0].vendorName}
               {covered[0].endDate ? ` until ${new Date(covered[0].endDate).toLocaleDateString()}` : ""}
             </p>
-          ) : row.machine?.warrantyUntil ? (
-            <p className="text-[11px] text-amber-800">
-              Warranty until {new Date(row.machine.warrantyUntil).toLocaleDateString()}
-            </p>
+          ) : machineCoverageLine(row.machine) ? (
+            <p className="text-[11px] text-amber-800">{machineCoverageLine(row.machine)}</p>
+          ) : null}
+          {row.machine?.serviceContractUrl ? (
+            <a
+              href={resolveUploadUrl(row.machine.serviceContractUrl)}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:underline"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              {row.machine.serviceContractName || "Download service contract"}
+            </a>
           ) : null}
         </CardContent>
       </Card>
@@ -820,8 +838,24 @@ export default function WorkOrderDetailPage() {
             <p className="font-medium">{row.machine?.productName || "—"}</p>
             <p className="text-muted-foreground">{row.machine?.client?.name || "No client"}</p>
             {row.machine?.client?.contactPerson ? <p>Contact {row.machine.client.contactPerson}</p> : null}
-            {serialNumber || row.machine?.serialNumber ? (
+            {machineMetaLine(row.machine) ? (
+              <p className="text-xs text-muted-foreground">{machineMetaLine(row.machine)}</p>
+            ) : serialNumber || row.machine?.serialNumber ? (
               <p>SN {serialNumber || row.machine?.serialNumber}</p>
+            ) : null}
+            {machineCoverageLine(row.machine) ? (
+              <p className="text-xs text-amber-800">{machineCoverageLine(row.machine)}</p>
+            ) : null}
+            {row.machine?.serviceContractUrl ? (
+              <a
+                href={resolveUploadUrl(row.machine.serviceContractUrl)}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                {row.machine.serviceContractName || "Service contract"}
+              </a>
             ) : null}
             {row.machine?._id ? (
               <Link

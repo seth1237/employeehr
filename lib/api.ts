@@ -1205,6 +1205,33 @@ export const stockApi = {
     }
     return data;
   },
+  bulkUploadInstalledMachinesRevised: async (file: File) => {
+    const token = getToken();
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const form = new FormData();
+    form.append("file", file);
+    const response = await fetch(
+      `${API_URL}/api/stock/installed-machines/bulk-revised`,
+      {
+        method: "POST",
+        headers,
+        body: form,
+      },
+    );
+    const data = await response.text().then((text) => {
+      try {
+        return text ? JSON.parse(text) : null;
+      } catch {
+        return null;
+      }
+    });
+
+    if (!response.ok) {
+      throw new Error(data?.message || "Revised upload failed");
+    }
+    return data;
+  },
   // Machine services
   getMachineServices: (params?: {
     machineId?: string;

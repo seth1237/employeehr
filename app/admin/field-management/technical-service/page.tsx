@@ -174,9 +174,33 @@ function TechnicalServiceHub() {
               </p>
               <p className="font-semibold">{focusedAsset.productName}</p>
               <p className="text-sm text-muted-foreground">
-                {focusedAsset.client?.name || "No client"}
-                {focusedAsset.serialNumber ? ` · SN ${focusedAsset.serialNumber}` : ""}
+                {[
+                  focusedAsset.client?.name || "No client",
+                  focusedAsset.manufacturer,
+                  focusedAsset.model ? `Model ${focusedAsset.model}` : "",
+                  focusedAsset.serialNumber ? `SN ${focusedAsset.serialNumber}` : "",
+                  focusedAsset.installationLocation || focusedAsset.client?.location || "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </p>
+              {(focusedAsset.warrantyUntil || focusedAsset.nextServiceDate) ? (
+                <p className="mt-1 text-xs text-amber-800">
+                  {[
+                    focusedAsset.warrantyUntil
+                      ? `Warranty until ${new Date(focusedAsset.warrantyUntil).toLocaleDateString()}`
+                      : "",
+                    focusedAsset.nextServiceDate
+                      ? `Next service ${new Date(focusedAsset.nextServiceDate).toLocaleDateString()}`
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              ) : null}
+              {focusedAsset.serviceContractUrl ? (
+                <p className="mt-1 text-xs text-teal-700">Service contract on file</p>
+              ) : null}
             </div>
             <div className="flex flex-wrap gap-2">
               <Button asChild size="sm">

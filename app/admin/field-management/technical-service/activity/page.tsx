@@ -160,7 +160,16 @@ export default function TechnicalServiceActivityPage() {
                       ) : (
                         "—"
                       )}
-                      <p className="text-xs text-muted-foreground">{row.machine?.client?.name || ""}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {[
+                          row.machine?.client?.name,
+                          row.machine?.manufacturer,
+                          row.machine?.model ? `Model ${row.machine.model}` : "",
+                          row.machine?.serialNumber ? `SN ${row.machine.serialNumber}` : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
                     </td>
                     <td className="px-4 py-3">{row.technician || "—"}</td>
                     <td className="px-4 py-3">
@@ -187,6 +196,15 @@ export default function TechnicalServiceActivityPage() {
                   {row.machine.productName || "Machine"}
                 </Link>
               ) : null}
+              <p className="text-xs text-muted-foreground">
+                {[
+                  row.machine?.client?.name,
+                  row.machine?.manufacturer,
+                  row.machine?.serialNumber ? `SN ${row.machine.serialNumber}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
               <p className="text-xs text-muted-foreground">
                 {row.technician || "Unassigned"} · {String(row.status || "open").replace("_", " ")}
                 {row.startedAt ? ` · started ${whenLabel(row.startedAt)}` : ""}

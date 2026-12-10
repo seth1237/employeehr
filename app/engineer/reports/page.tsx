@@ -224,6 +224,8 @@ export default function EngineerReportsPage() {
                       {[
                         row.engineerName,
                         row.machine,
+                        row.manufacturer,
+                        row.model ? `Model ${row.model}` : "",
                         row.serialNumber ? `SN ${row.serialNumber}` : "",
                         row.facility,
                         row.location,
@@ -231,6 +233,20 @@ export default function EngineerReportsPage() {
                         .filter(Boolean)
                         .join(" · ")}
                     </p>
+                    {(row.warrantyUntil || row.nextServiceDate) ? (
+                      <p className="mt-0.5 truncate text-[11px] text-amber-800">
+                        {[
+                          row.warrantyUntil
+                            ? `Warranty ${new Date(row.warrantyUntil).toLocaleDateString()}`
+                            : "",
+                          row.nextServiceDate
+                            ? `Next service ${new Date(row.nextServiceDate).toLocaleDateString()}`
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    ) : null}
                     {row.notes ? <p className="mt-1 line-clamp-2 text-xs text-slate-600">{row.notes}</p> : null}
                   </div>
                   <div className="shrink-0 text-right">

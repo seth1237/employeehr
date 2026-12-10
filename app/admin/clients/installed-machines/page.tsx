@@ -6,6 +6,7 @@ import api, { stockApi, usersApi, engineeringApi } from "@/lib/api";
 import { getToken } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import API_URL from "@/lib/apiBase";
+import { stripLegacyNotes } from "@/lib/machine-display";
 import { finishDataLoad, startDataLoad } from "@/lib/silent-load";
 import { useToast } from "@/hooks/use-toast";
 import { PageLoadingSkeleton } from "@/components/admin/ui/page-states";
@@ -764,8 +765,10 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
   const [scheduleForm, setScheduleForm] =
     useState<ScheduleInstallationForm>(EMPTY_SCHEDULE_FORM);
   const [uploadingMachines, setUploadingMachines] = useState(false);
+  const [uploadingRevisedMachines, setUploadingRevisedMachines] = useState(false);
   const [uploadingContract, setUploadingContract] = useState(false);
   const machineFileInputRef = useRef<HTMLInputElement | null>(null);
+  const revisedMachineFileInputRef = useRef<HTMLInputElement | null>(null);
   const contractFileInputRef = useRef<HTMLInputElement | null>(null);
   const [hoveredCandidate, setHoveredCandidate] = useState<string | null>(null);
 
@@ -3591,78 +3594,184 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
               <CardHeader className="border-b bg-muted/30 pb-3">
                 <CardTitle className="text-base">Bulk Upload Machines</CardTitle>
               </CardHeader>
-              <CardContent className="space-y-3 pt-6">
+              <CardContent className="space-y-5 pt-6">
                 <p className="text-sm text-muted-foreground">
-                  Upload a CSV of installed machines. Required:{" "}
-                  <strong>Machine Name</strong> and <strong>Client</strong>.
-                  Recommended:                   <strong>Machine S/No</strong>, <strong>Machine Category</strong>, and{" "}
-                  <strong>LOCATION</strong>.
+                  Choose the upload format that matches your file. Both methods keep
+                  existing machines when the serial number already exists.
                 </p>
-                <div className="rounded-md border bg-muted/30 p-3 text-xs space-y-2">
-                  <p className="font-medium text-foreground">Expected columns</p>
-                  <p>
-                    <code>Machine Name</code>, <code>Machine Category</code>, <code>Client</code>,{" "} <code>Contact person</code>, <code>phone number</code>,{" "}
-                    <code>In charge of machine (name)</code>, <code>Role</code>,{" "}
-                    <code>No</code> (attendant phone), <code>LOCATION</code>,{" "}
-                    <code>Machine S/No</code>, <code>Installation Date</code>,{" "}
-                    <code>Last Service Date</code>, <code>Next Service</code>
-                  </p>
-                  <p className="text-muted-foreground">
-                    Dates can be <code>DD/MM/YYYY</code> or <code>YYYY-MM-DD</code>.
-                    Rows with the same serial number update the existing machine.
-                    Last/next service dates create service records automatically.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-3">
-                  <a
-                    className="text-sm text-primary underline"
-                    href="/static/sample-machines.csv"
-                    download
-                  >
-                    Download sample CSV
-                  </a>
-                  <input
-                    ref={machineFileInputRef}
-                    type="file"
-                    accept=".csv"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files && e.target.files[0];
-                      if (!file) return;
-                      try {
-                        setUploadingMachines(true);
-                        const res = await stockApi.bulkUploadInstalledMachines(file);
-                        if (!res?.success)
-                          throw new Error(res?.message || "Upload failed");
-                        const detailErrors = Array.isArray(res?.data?.errors)
-                          ? res.data.errors.filter(Boolean)
-                          : [];
-                        const summary =
-                          res?.message ||
-                          `Upload complete: ${res?.data?.createdCount || 0} created, ${res?.data?.updatedCount || 0} updated`;
-                        window.alert(
-                          detailErrors.length > 0
-                            ? `${summary}\n\nFirst issues:\n- ${detailErrors.slice(0, 8).join("\n- ")}`
-                            : summary,
-                        );
-                        await load({ silent: true });
-                        setShowBulkUploadPanel(false);
-                      } catch (err: any) {
-                        window.alert(err?.message || "Upload failed");
-                      } finally {
-                        setUploadingMachines(false);
-                        if (machineFileInputRef.current)
-                          machineFileInputRef.current.value = "";
-                      }
-                    }}
-                  />
-                  <Button
-                    onClick={() => machineFileInputRef.current?.click()}
-                    disabled={uploadingMachines}
-                    size="sm"
-                  >
-                    {uploadingMachines ? "Uploading..." : "Upload CSV"}
-                  </Button>
+
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <div className="rounded-xl border p-4 space-y-3">
+                    <div>
+                      <p className="text-sm font-medium text-foreground">
+                        Standard upload
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        One row per machine. Required:{" "}
+                        <strong>Machine Name</strong> and <strong>Client</strong>.
+                      </p>
+                    </div>
+                    <div className="rounded-md border bg-muted/30 p-3 text-xs space-y-2">
+                      <p className="font-medium text-foreground">Expected columns</p>
+                      <p>
+                        <code>Machine Name</code>, <code>Machine Category</code>,{" "}
+                        <code>Client</code>, <code>Contact person</code>,{" "}
+                        <code>phone number</code>,{" "}
+                        <code>In charge of machine (name)</code>, <code>Role</code>,{" "}
+                        <code>No</code>, <code>LOCATION</code>,{" "}
+                        <code>Machine S/No</code>, <code>Installation Date</code>,{" "}
+                        <code>Last Service Date</code>, <code>Next Service</code>
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <a
+                        className="text-sm text-primary underline"
+                        href="/static/sample-machines.csv"
+                        download
+                      >
+                        Download sample CSV
+                      </a>
+                      <input
+                        ref={machineFileInputRef}
+                        type="file"
+                        accept=".csv"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files && e.target.files[0];
+                          if (!file) return;
+                          try {
+                            setUploadingMachines(true);
+                            const res =
+                              await stockApi.bulkUploadInstalledMachines(file);
+                            if (!res?.success)
+                              throw new Error(res?.message || "Upload failed");
+                            const detailErrors = Array.isArray(res?.data?.errors)
+                              ? res.data.errors.filter(Boolean)
+                              : [];
+                            const summary =
+                              res?.message ||
+                              `Upload complete: ${res?.data?.createdCount || 0} created, ${res?.data?.updatedCount || 0} updated`;
+                            window.alert(
+                              detailErrors.length > 0
+                                ? `${summary}\n\nFirst issues:\n- ${detailErrors.slice(0, 8).join("\n- ")}`
+                                : summary,
+                            );
+                            await load({ silent: true });
+                            setShowBulkUploadPanel(false);
+                          } catch (err: any) {
+                            window.alert(err?.message || "Upload failed");
+                          } finally {
+                            setUploadingMachines(false);
+                            if (machineFileInputRef.current)
+                              machineFileInputRef.current.value = "";
+                          }
+                        }}
+                      />
+                      <Button
+                        onClick={() => machineFileInputRef.current?.click()}
+                        disabled={uploadingMachines || uploadingRevisedMachines}
+                        size="sm"
+                      >
+                        {uploadingMachines ? "Uploading..." : "Upload CSV"}
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-4 space-y-3">
+                    <div>
+                      <p className="text-sm font-medium text-foreground">
+                        Revised data ingestion
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Richer export with clients, manufacturers, warranty, and
+                        service history rows (
+                        <code>machine</code>, <code>machine_service</code>,{" "}
+                        <code>unlinked_service</code>).
+                      </p>
+                    </div>
+                    <div className="rounded-md border bg-white/80 p-3 text-xs space-y-2">
+                      <p className="font-medium text-foreground">Expected columns</p>
+                      <p>
+                        <code>record_type</code>, <code>client_name</code>,{" "}
+                        <code>client_location</code>, <code>phones</code>,{" "}
+                        <code>contact_persons</code>, <code>emails</code>,{" "}
+                        <code>machine_name</code>, <code>manufacturer</code>,{" "}
+                        <code>model_number</code>, <code>serial_number</code>,{" "}
+                        <code>site</code>, <code>installation_date</code>,{" "}
+                        <code>warranty_expiry</code>, <code>last_service_date</code>,{" "}
+                        <code>next_service_date</code>, <code>service_id</code>,{" "}
+                        <code>service_date</code>, <code>service_type</code>,{" "}
+                        <code>service_description</code>
+                      </p>
+                      <p className="text-muted-foreground">
+                        Existing clients/machines are matched first. Missing fields
+                        are filled in; complete matches are skipped. New clients and
+                        machines are created when nothing matches. Service rows create
+                        work orders; the same <code>service_id</code> is not imported
+                        twice.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <a
+                        className="text-sm text-primary underline"
+                        href="/static/sample-machines-revised.csv"
+                        download
+                      >
+                        Download revised sample CSV
+                      </a>
+                      <input
+                        ref={revisedMachineFileInputRef}
+                        type="file"
+                        accept=".csv"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files && e.target.files[0];
+                          if (!file) return;
+                          try {
+                            setUploadingRevisedMachines(true);
+                            const res =
+                              await stockApi.bulkUploadInstalledMachinesRevised(
+                                file,
+                              );
+                            if (!res?.success)
+                              throw new Error(
+                                res?.message || "Revised upload failed",
+                              );
+                            const detailErrors = Array.isArray(res?.data?.errors)
+                              ? res.data.errors.filter(Boolean)
+                              : [];
+                            const summary =
+                              res?.message ||
+                              `Revised upload complete: ${res?.data?.createdCount || 0} machines created, ${res?.data?.updatedCount || 0} updated, ${res?.data?.servicesCreated || 0} services added`;
+                            window.alert(
+                              detailErrors.length > 0
+                                ? `${summary}\n\nFirst issues:\n- ${detailErrors.slice(0, 8).join("\n- ")}`
+                                : summary,
+                            );
+                            await load({ silent: true });
+                            setShowBulkUploadPanel(false);
+                          } catch (err: any) {
+                            window.alert(err?.message || "Revised upload failed");
+                          } finally {
+                            setUploadingRevisedMachines(false);
+                            if (revisedMachineFileInputRef.current)
+                              revisedMachineFileInputRef.current.value = "";
+                          }
+                        }}
+                      />
+                      <Button
+                        onClick={() =>
+                          revisedMachineFileInputRef.current?.click()
+                        }
+                        disabled={uploadingMachines || uploadingRevisedMachines}
+                        size="sm"
+                      >
+                        {uploadingRevisedMachines
+                          ? "Uploading..."
+                          : "Upload revised CSV"}
+                      </Button>
+                    </div>
+                  </div>
                 </div>
               </CardContent>
             </Card>
@@ -4297,14 +4406,27 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                       </div>
                     )}
 
-                    {selectedMachine.notes && (
+                    {stripLegacyNotes(selectedMachine.notes) ? (
                       <div className="rounded-xl border bg-slate-50 p-3">
                         <Label className="text-xs uppercase tracking-wider text-muted-foreground">
                           Notes
                         </Label>
-                        <p className="text-sm mt-1">{selectedMachine.notes}</p>
+                        <p className="text-sm mt-1">
+                          {stripLegacyNotes(selectedMachine.notes)}
+                        </p>
                       </div>
-                    )}
+                    ) : null}
+
+                    {selectedMachine.nextServiceDate ? (
+                      <div className="rounded-xl border bg-sky-50 p-3">
+                        <Label className="text-xs uppercase tracking-wider text-sky-700">
+                          Next service
+                        </Label>
+                        <p className="text-sm font-medium text-sky-900 mt-1">
+                          {formatDate(selectedMachine.nextServiceDate)}
+                        </p>
+                      </div>
+                    ) : null}
 
                     <div className="rounded-xl border p-3 space-y-3">
                       <div>

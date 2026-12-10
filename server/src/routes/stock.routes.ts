@@ -456,6 +456,11 @@ router.post(
   uploadApplicationFiles.single("file"),
   InstalledMachineController.bulkUploadInstalledMachines,
 );
+router.post(
+  "/installed-machines/bulk-revised",
+  uploadApplicationFiles.single("file"),
+  InstalledMachineController.bulkUploadInstalledMachinesRevised,
+);
 router.patch(
   "/installed-machines/:id",
   InstalledMachineController.updateInstalledMachine,

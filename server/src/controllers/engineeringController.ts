@@ -344,7 +344,7 @@ async function enrichWorkOrders(orgId: string, services: any[]) {
   const machines = machineIds.length
     ? await InstalledMachine.find({ org_id: orgId, _id: { $in: machineIds } })
         .select(
-          "productName serialNumber client assetTag assetClass criticality manufacturer model warrantyUntil nextServiceDate installationLocation status attendant attendantNumber attendantRole photoUrl",
+          "productName serialNumber client assetTag assetClass criticality manufacturer model warrantyUntil nextServiceDate installationLocation installationDate installedBy status attendant attendantNumber attendantRole photoUrl serviceContractUrl serviceContractName serviceContractUploadedAt",
         )
         .lean()
     : [];
@@ -379,11 +379,16 @@ async function enrichWorkOrders(orgId: string, services: any[]) {
             warrantyUntil: machine.warrantyUntil,
             nextServiceDate: machine.nextServiceDate,
             installationLocation: machine.installationLocation,
+            installationDate: machine.installationDate,
+            installedBy: machine.installedBy,
             status: machine.status,
             attendant: machine.attendant,
             attendantNumber: machine.attendantNumber,
             attendantRole: machine.attendantRole,
             photoUrl: machine.photoUrl,
+            serviceContractUrl: machine.serviceContractUrl,
+            serviceContractName: machine.serviceContractName,
+            serviceContractUploadedAt: machine.serviceContractUploadedAt,
           }
         : null,
     };
@@ -459,13 +464,17 @@ export class EngineeringController {
           org_id,
           status: "installation_pending",
         })
-          .select("productName serialNumber client status installationDate installedBy technicianId")
+          .select(
+            "productName serialNumber client status installationDate installationLocation installedBy technicianId manufacturer model warrantyUntil nextServiceDate",
+          )
           .sort({ installationDate: 1, updatedAt: -1 })
           .limit(20)
           .lean(),
         myMachineIds.length
           ? InstalledMachine.find({ org_id, _id: { $in: myMachineIds } })
-              .select("productName serialNumber client status installationDate nextServiceDate")
+              .select(
+                "productName serialNumber client status installationDate installationLocation nextServiceDate manufacturer model warrantyUntil",
+              )
               .lean()
           : Promise.resolve([]),
       ]);
@@ -1430,7 +1439,9 @@ export class EngineeringController {
       );
       const ticketMachines = ticketMachineIds.length
         ? await InstalledMachine.find({ org_id, _id: { $in: ticketMachineIds } })
-            .select("productName serialNumber client installationLocation")
+            .select(
+              "productName serialNumber client installationLocation manufacturer model warrantyUntil nextServiceDate",
+            )
             .lean()
         : [];
       const ticketMachineMap = new Map(
@@ -1453,6 +1464,10 @@ export class EngineeringController {
           engineerName: nameById.get(String(row.technicianId || "")) || row.technician || subjectName,
           machine: row.machine?.productName || "",
           serialNumber: row.machine?.serialNumber || "",
+          manufacturer: row.machine?.manufacturer || "",
+          model: row.machine?.model || "",
+          warrantyUntil: row.machine?.warrantyUntil || null,
+          nextServiceDate: row.machine?.nextServiceDate || null,
           facility: row.machine?.client?.name || "",
           location: row.machine?.client?.location || row.machine?.installationLocation || "",
         })),
@@ -1473,6 +1488,10 @@ export class EngineeringController {
             engineerName: nameById.get(String(ticket.assignedTechnician_id || "")) || subjectName,
             machine: machine?.productName || "",
             serialNumber: machine?.serialNumber || "",
+            manufacturer: machine?.manufacturer || "",
+            model: machine?.model || "",
+            warrantyUntil: machine?.warrantyUntil || null,
+            nextServiceDate: machine?.nextServiceDate || null,
             facility: machine?.client?.name || "",
             location: machine?.client?.location || machine?.installationLocation || "",
           };
@@ -1711,7 +1730,9 @@ export class EngineeringController {
       const [orders, pendingMachines, expenses, engineers] = await Promise.all([
         MachineService.find({ org_id }).sort({ updatedAt: -1 }).limit(800).lean(),
         InstalledMachine.find({ org_id, status: "installation_pending" })
-          .select("productName serialNumber client status installationDate installedBy technicianId")
+          .select(
+            "productName serialNumber client status installationDate installationLocation installedBy technicianId manufacturer model warrantyUntil nextServiceDate",
+          )
           .sort({ installationDate: 1 })
           .lean(),
         StockExpenseClaim.find({ org_id, source: "engineer" })

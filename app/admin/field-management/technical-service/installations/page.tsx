@@ -94,8 +94,22 @@ export default function TechnicalServiceInstallationsPage() {
                       >
                         {machine.productName}
                       </Link>
+                      <p className="text-xs text-muted-foreground">
+                        {[
+                          machine.manufacturer,
+                          machine.model ? `Model ${machine.model}` : "",
+                          machine.serialNumber ? `SN ${machine.serialNumber}` : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
                     </td>
-                    <td className="px-4 py-3">{machine.client?.name || "—"}</td>
+                    <td className="px-4 py-3">
+                      <p>{machine.client?.name || "—"}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {machine.installationLocation || machine.client?.location || ""}
+                      </p>
+                    </td>
                     <td className="px-4 py-3">{machine.installedBy || "Unassigned"}</td>
                     <td className="px-4 py-3">
                       {machine.installationDate
@@ -114,7 +128,14 @@ export default function TechnicalServiceInstallationsPage() {
               <Link href={`/admin/clients/installed-machines?machineId=${machine._id}`} className="block">
                 <p className="font-medium">{machine.productName}</p>
                 <p className="text-xs text-muted-foreground">
-                  {machine.client?.name || "No client"} · {machine.installedBy || "Unassigned"}
+                  {[
+                    machine.client?.name || "No client",
+                    machine.manufacturer,
+                    machine.serialNumber ? `SN ${machine.serialNumber}` : "",
+                    machine.installedBy || "Unassigned",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </p>
               </Link>
             </MobileCard>

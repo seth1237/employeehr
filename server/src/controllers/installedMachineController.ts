@@ -6,6 +6,7 @@ import { InstalledMachine } from "../models/InstalledMachine";
 import { CreditNote } from "../models/CreditNote";
 import { StockInvoice } from "../models/StockInvoice";
 import { StockProduct } from "../models/StockProduct";
+import { StockClient } from "../models/StockClient";
 import { MachineService } from "../models/MachineService";
 import { nextWoNumber } from "../lib/workOrder";
 import { isAdminRole } from "./stock/stockShared";
@@ -139,6 +140,88 @@ function looksLikePhone(value: string) {
   return digits.length >= 7;
 }
 
+function firstSemicolonValue(value: string) {
+  return String(value || "")
+    .split(/[;|]/)
+    .map((part) => part.trim())
+    .filter(Boolean)[0] || "";
+}
+
+function normalizeNameKey(value: string) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+function legacyServiceMarker(serviceId: string) {
+  return `[legacy_service_id:${serviceId}]`;
+}
+
+function mapImportedServiceType(
+  serviceType: string,
+  description: string,
+): "preventive" | "corrective" | "installation" | "calibration" | "inspection" | "vendor" {
+  const blob = `${serviceType} ${description}`.toLowerCase();
+  if (blob.includes("install")) return "installation";
+  if (blob.includes("calibrat")) return "calibration";
+  if (blob.includes("inspect")) return "inspection";
+  if (
+    blob.includes("ppm") ||
+    blob.includes("prevent") ||
+    blob.includes("routine") ||
+    blob.includes("contract") ||
+    blob.includes("warranty")
+  ) {
+    return "preventive";
+  }
+  return "corrective";
+}
+
+function isBlank(value: unknown) {
+  if (value == null) return true;
+  if (value instanceof Date) return Number.isNaN(value.getTime());
+  return String(value).trim() === "";
+}
+
+/** Keep existing data; only write CSV values into blank slots. */
+function fillMissing<T>(current: T, incoming: T): T {
+  return isBlank(current) && !isBlank(incoming) ? incoming : current;
+}
+
+function mergeNoteParts(existing: string | undefined, parts: string[]) {
+  const kept = String(existing || "").trim();
+  const additions = parts
+    .map((part) => String(part || "").trim())
+    .filter(Boolean)
+    .filter((part) => !kept.toLowerCase().includes(part.toLowerCase()));
+  return [kept, ...additions].filter(Boolean).join(" | ") || undefined;
+}
+
+function escapeRegex(value: string) {
+  return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const LEGACY_NOTE_PATTERNS = [
+  /^original name:\s*/i,
+  /^other locations:\s*/i,
+  /^emails:\s*/i,
+  /^legacy names:\s*/i,
+  /^manufacturer was inferred$/i,
+];
+
+/** Drop import metadata that used to be stuffed into machine notes. */
+function stripLegacyNotes(notes?: string | null) {
+  const raw = String(notes || "").trim();
+  if (!raw) return "";
+  return raw
+    .split(/\s*\|\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .filter((part) => !LEGACY_NOTE_PATTERNS.some((pattern) => pattern.test(part)))
+    .join(" | ");
+}
+
 const SERVICE_CONTRACTS_DIR = path.join(process.cwd(), "uploads/service-contracts");
 
 function serviceContractFilePath(url?: string | null) {
@@ -241,7 +324,7 @@ export class InstalledMachineController {
       if (andFilters.length) query.$and = andFilters;
 
       const compactFields =
-        "productName serialNumber status nextServiceDate installationLocation installationDate installedBy notes client attendant attendantNumber attendantRole";
+        "productName serialNumber status nextServiceDate installationLocation installationDate installedBy manufacturer model warrantyUntil notes client attendant attendantNumber attendantRole serviceContractUrl serviceContractName serviceContractUploadedAt";
       const compactProjection = {
         productName: 1,
         serialNumber: 1,
@@ -250,11 +333,17 @@ export class InstalledMachineController {
         installationLocation: 1,
         installationDate: 1,
         installedBy: 1,
+        manufacturer: 1,
+        model: 1,
+        warrantyUntil: 1,
         notes: 1,
         client: 1,
         attendant: 1,
         attendantNumber: 1,
         attendantRole: 1,
+        serviceContractUrl: 1,
+        serviceContractName: 1,
+        serviceContractUploadedAt: 1,
       };
       const pinQuery =
         pinId && /^[0-9a-fA-F]{24}$/.test(pinId)
@@ -1221,6 +1310,716 @@ export class InstalledMachineController {
       return res.status(500).json({
         success: false,
         message: error.message || "Failed to bulk upload machines",
+      });
+    } finally {
+      if (file?.path) {
+        try {
+          await fs.unlink(file.path);
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    }
+  }
+
+  /**
+   * Revised machine ingestion CSV.
+   * Upsert rules:
+   *  - existing client + existing machine → fill only blank fields, then skip duplicates
+   *  - missing machine fields → fill them from the CSV
+   *  - nothing exists → create the client and the machine, then add services
+   */
+  static async bulkUploadInstalledMachinesRevised(
+    req: AuthenticatedRequest,
+    res: Response,
+  ) {
+    const file = req.file as any;
+    try {
+      const org_id = req.user?.org_id;
+      const actorId = req.user?.userId;
+      if (!org_id || !actorId) {
+        return res
+          .status(401)
+          .json({ success: false, message: "Unauthorized" });
+      }
+
+      if (!isAdminRole(req.user?.role)) {
+        return res.status(403).json({
+          success: false,
+          message: "Only admin/HR can bulk upload machines",
+        });
+      }
+
+      if (!file) {
+        return res
+          .status(400)
+          .json({ success: false, message: "CSV file is required" });
+      }
+
+      const fileContent = await fs.readFile(file.path, "utf-8");
+      const rows = parseCsv(fileContent.replace(/^\uFEFF/, ""));
+      if (rows.length === 0) {
+        return res
+          .status(400)
+          .json({ success: false, message: "CSV file is empty" });
+      }
+
+      const products = await StockProduct.find({ org_id })
+        .select("_id name category productType manufacturer")
+        .lean();
+      const productByName = new Map(
+        products.map((product: any) => [
+          normalizeNameKey(product.name),
+          product,
+        ]),
+      );
+
+      const resolveProduct = async (opts: {
+        productName: string;
+        alternateName?: string;
+        manufacturer?: string;
+      }) => {
+        const candidates = [opts.productName, opts.alternateName || ""]
+          .map((name) => normalizeNameKey(name))
+          .filter(Boolean);
+        for (const key of candidates) {
+          const existing = productByName.get(key);
+          if (existing) {
+            if (
+              opts.manufacturer &&
+              !String((existing as any).manufacturer || "").trim()
+            ) {
+              await StockProduct.updateOne(
+                { _id: existing._id, org_id },
+                { $set: { manufacturer: opts.manufacturer } },
+              );
+              (existing as any).manufacturer = opts.manufacturer;
+            }
+            return {
+              productId: String(existing._id),
+              productName: String(existing.name),
+              category: String((existing as any).category || ""),
+            };
+          }
+        }
+
+        const createdName = (opts.productName || opts.alternateName || "").trim();
+        const created = await StockProduct.create({
+          org_id,
+          name: createdName,
+          category: "Imported Machines",
+          productType: "physical",
+          startingPrice: 0,
+          sellingPrice: 0,
+          minAlertQuantity: 0,
+          currentQuantity: 0,
+          assignedUsers: [],
+          manufacturer: opts.manufacturer || undefined,
+          createdBy: actorId,
+        });
+        productByName.set(normalizeNameKey(created.name), {
+          _id: created._id,
+          name: created.name,
+          category: created.category,
+          manufacturer: created.manufacturer,
+        });
+        return {
+          productId: String(created._id),
+          productName: String(created.name),
+          category: "Imported Machines",
+        };
+      };
+
+      /** Find or create the CRM client; only fill blank profile fields. */
+      const ensureClient = async (opts: {
+        name: string;
+        phone?: string;
+        location?: string;
+        contactPerson?: string;
+        email?: string;
+      }) => {
+        const sourceName = opts.name.trim();
+        const sourceNumber = (opts.phone || "").trim() || "n/a";
+        const sourceLocation = (opts.location || "").trim() || "n/a";
+
+        let profile =
+          (await StockClient.findOne({
+            org_id,
+            sourceName: new RegExp(`^${escapeRegex(sourceName)}$`, "i"),
+            ...(opts.phone
+              ? { sourceNumber: opts.phone }
+              : {}),
+            ...(opts.location && opts.location !== "n/a"
+              ? { sourceLocation: opts.location }
+              : {}),
+          })) ||
+          (await StockClient.findOne({
+            org_id,
+            sourceName: new RegExp(`^${escapeRegex(sourceName)}$`, "i"),
+          }));
+
+        if (!profile) {
+          const contacts = opts.contactPerson
+            ? [
+                {
+                  role: "Contact",
+                  name: opts.contactPerson,
+                  phone: opts.phone || undefined,
+                  email: opts.email || undefined,
+                  isActive: true,
+                },
+              ]
+            : [];
+          profile = await StockClient.create({
+            org_id,
+            sourceName,
+            sourceNumber,
+            sourceLocation,
+            legalName: sourceName,
+            contactPerson: opts.contactPerson || undefined,
+            email: opts.email || undefined,
+            contacts,
+            groupIds: [],
+            hasKraDetails: false,
+            createdBy: actorId,
+            updatedBy: actorId,
+          });
+          return { profile, created: true, updated: false };
+        }
+
+        let changed = false;
+        if (isBlank(profile.sourceNumber) || profile.sourceNumber === "n/a") {
+          if (opts.phone) {
+            profile.sourceNumber = opts.phone;
+            changed = true;
+          }
+        }
+        if (isBlank(profile.sourceLocation) || profile.sourceLocation === "n/a") {
+          if (opts.location) {
+            profile.sourceLocation = opts.location;
+            changed = true;
+          }
+        }
+        if (isBlank(profile.contactPerson) && opts.contactPerson) {
+          profile.contactPerson = opts.contactPerson;
+          changed = true;
+        }
+        if (isBlank(profile.email) && opts.email) {
+          profile.email = opts.email;
+          changed = true;
+        }
+        if (opts.contactPerson) {
+          const contacts = Array.isArray(profile.contacts)
+            ? [...profile.contacts]
+            : [];
+          const exists = contacts.some(
+            (row: any) =>
+              normalizeNameKey(row?.name) ===
+              normalizeNameKey(opts.contactPerson || ""),
+          );
+          if (!exists) {
+            contacts.push({
+              role: "Contact",
+              name: opts.contactPerson,
+              phone: opts.phone || undefined,
+              email: opts.email || undefined,
+              isActive: contacts.length === 0,
+            } as any);
+            profile.contacts = contacts as any;
+            changed = true;
+          }
+        }
+        if (changed) {
+          profile.updatedBy = actorId;
+          await profile.save();
+        }
+        return { profile, created: false, updated: changed };
+      };
+
+      /** Fill blank machine fields from CSV; never overwrite populated values. */
+      const fillMachineFields = (
+        machine: any,
+        incoming: {
+          clientName: string;
+          clientPhone?: string;
+          clientLocation?: string;
+          contactPerson?: string;
+          productId: string;
+          productName: string;
+          category?: string;
+          serialNumber?: string;
+          site?: string;
+          installationDate?: Date;
+          warrantyUntil?: Date;
+          nextServiceDate?: Date;
+          manufacturer?: string;
+          model?: string;
+          noteParts: string[];
+        },
+      ) => {
+        let changed = false;
+        const before = JSON.stringify({
+          client: machine.client,
+          serialNumber: machine.serialNumber,
+          manufacturer: machine.manufacturer,
+          model: machine.model,
+          installationDate: machine.installationDate,
+          warrantyUntil: machine.warrantyUntil,
+          nextServiceDate: machine.nextServiceDate,
+          installationLocation: machine.installationLocation,
+          notes: machine.notes,
+          category: machine.category,
+        });
+
+        machine.client = {
+          name: fillMissing(machine.client?.name, incoming.clientName),
+          number: fillMissing(machine.client?.number, incoming.clientPhone),
+          location: fillMissing(
+            machine.client?.location,
+            incoming.clientLocation || incoming.site,
+          ),
+          contactPerson: fillMissing(
+            machine.client?.contactPerson,
+            incoming.contactPerson,
+          ),
+        };
+        machine.serialNumber = fillMissing(
+          machine.serialNumber,
+          incoming.serialNumber,
+        );
+        machine.manufacturer = fillMissing(
+          machine.manufacturer,
+          incoming.manufacturer,
+        );
+        machine.model = fillMissing(machine.model, incoming.model);
+        machine.installationLocation = fillMissing(
+          machine.installationLocation,
+          incoming.site || incoming.clientLocation,
+        );
+        machine.installationDate = fillMissing(
+          machine.installationDate,
+          incoming.installationDate,
+        );
+        machine.warrantyUntil = fillMissing(
+          machine.warrantyUntil,
+          incoming.warrantyUntil,
+        );
+        machine.nextServiceDate = fillMissing(
+          machine.nextServiceDate,
+          incoming.nextServiceDate,
+        );
+        machine.category = fillMissing(machine.category, incoming.category);
+        if (isBlank(machine.productId)) machine.productId = incoming.productId;
+        if (isBlank(machine.productName))
+          machine.productName = incoming.productName;
+        const cleanedExisting = stripLegacyNotes(machine.notes);
+        const mergedNotes = mergeNoteParts(cleanedExisting, incoming.noteParts);
+        if (mergedNotes !== machine.notes) machine.notes = mergedNotes || undefined;
+        machine.isActive = true;
+        if (!machine.status) machine.status = "active";
+
+        const after = JSON.stringify({
+          client: machine.client,
+          serialNumber: machine.serialNumber,
+          manufacturer: machine.manufacturer,
+          model: machine.model,
+          installationDate: machine.installationDate,
+          warrantyUntil: machine.warrantyUntil,
+          nextServiceDate: machine.nextServiceDate,
+          installationLocation: machine.installationLocation,
+          notes: machine.notes,
+          category: machine.category,
+        });
+        changed = before !== after;
+        return changed;
+      };
+
+      let createdCount = 0;
+      let updatedCount = 0;
+      let clientsCreated = 0;
+      let clientsUpdated = 0;
+      let servicesCreated = 0;
+      let servicesSkipped = 0;
+      let skippedCount = 0;
+      const errors: string[] = [];
+
+      let stickyClient = {
+        name: "",
+        location: "",
+        otherLocations: "",
+        phones: "",
+        contactPersons: "",
+        emails: "",
+        legacyNames: "",
+      };
+
+      for (let index = 0; index < rows.length; index += 1) {
+        const rowNumber = index + 2;
+        try {
+          const row = rows[index];
+          const recordType = (
+            cell(row, ["record_type", "Record Type", "type"]) || "machine"
+          )
+            .trim()
+            .toLowerCase();
+
+          if (
+            !["machine", "machine_service", "unlinked_service"].includes(
+              recordType,
+            )
+          ) {
+            errors.push(
+              `Row ${rowNumber}: Unknown record_type "${recordType}" (use machine, machine_service, or unlinked_service)`,
+            );
+            skippedCount += 1;
+            continue;
+          }
+
+          const clientNameRaw = cell(row, [
+            "client_name",
+            "Client Name",
+            "Client",
+            "Facility",
+          ]);
+          const clientLocationRaw = cell(row, [
+            "client_location",
+            "Client Location",
+            "LOCATION",
+            "Location",
+          ]);
+          const otherLocationsRaw = cell(row, [
+            "other_locations",
+            "Other Locations",
+          ]);
+          const phonesRaw = cell(row, ["phones", "phone", "phone number"]);
+          const contactPersonsRaw = cell(row, [
+            "contact_persons",
+            "Contact persons",
+            "Contact person",
+            "Contact",
+          ]);
+          const emailsRaw = cell(row, ["emails", "email"]);
+          const legacyNamesRaw = cell(row, ["legacy_names", "Legacy Names"]);
+
+          if (clientNameRaw) stickyClient.name = clientNameRaw;
+          if (clientLocationRaw) stickyClient.location = clientLocationRaw;
+          if (otherLocationsRaw) stickyClient.otherLocations = otherLocationsRaw;
+          if (phonesRaw) stickyClient.phones = phonesRaw;
+          if (contactPersonsRaw) stickyClient.contactPersons = contactPersonsRaw;
+          if (emailsRaw) stickyClient.emails = emailsRaw;
+          if (legacyNamesRaw) stickyClient.legacyNames = legacyNamesRaw;
+
+          const machineName = cell(row, [
+            "machine_name",
+            "Machine Name",
+            "Product Name",
+          ]);
+          const originalMachineName = cell(row, [
+            "original_machine_name",
+            "Original Machine Name",
+          ]);
+          const manufacturer = cell(row, ["manufacturer", "Manufacturer"]);
+          const modelNumber = cell(row, [
+            "model_number",
+            "Model Number",
+            "Model",
+          ]);
+          const serialNumber = cell(row, [
+            "serial_number",
+            "Serial Number",
+            "Machine S/No",
+            "S/No",
+          ]);
+          const site = cell(row, ["site", "Site", "Installation Location"]);
+          const installationDate = parseFlexibleDate(
+            cell(row, [
+              "installation_date",
+              "Installation Date",
+              "service_installation_date",
+            ]),
+          );
+          const warrantyUntil = parseFlexibleDate(
+            cell(row, [
+              "warranty_expiry",
+              "Warranty Expiry",
+              "service_warranty_expiry",
+            ]),
+          );
+          const lastServiceDate = parseFlexibleDate(
+            cell(row, ["last_service_date", "Last Service Date"]),
+          );
+          const nextServiceDate = parseFlexibleDate(
+            cell(row, [
+              "next_service_date",
+              "Next Service Date",
+              "service_next_service_date",
+              "Next Service",
+            ]),
+          );
+          const serviceId = cell(row, ["service_id", "Service ID"]);
+          const serviceDate = parseFlexibleDate(
+            cell(row, ["service_date", "Service Date"]),
+          );
+          const serviceType = cell(row, ["service_type", "Service Type"]);
+          const serviceNextServiceDate = parseFlexibleDate(
+            cell(row, [
+              "service_next_service_date",
+              "Service Next Service Date",
+            ]),
+          );
+          const serviceDescription = cell(row, [
+            "service_description",
+            "Service Description",
+            "Description",
+          ]);
+
+          const needsMachine =
+            recordType === "machine" || recordType === "machine_service";
+          const needsService =
+            recordType === "machine_service" ||
+            recordType === "unlinked_service";
+
+          if (
+            (needsMachine || needsService) &&
+            !machineName &&
+            !originalMachineName &&
+            !serialNumber
+          ) {
+            errors.push(
+              `Row ${rowNumber}: machine_name or serial_number is required`,
+            );
+            skippedCount += 1;
+            continue;
+          }
+
+          if (needsService && !serviceDate && !serviceId && !serviceType) {
+            errors.push(
+              `Row ${rowNumber}: service_date, service_type, or service_id is required for ${recordType}`,
+            );
+            skippedCount += 1;
+            continue;
+          }
+
+          const phones = phonesRaw || stickyClient.phones;
+          const contactPersons =
+            contactPersonsRaw || stickyClient.contactPersons;
+          const emails = emailsRaw || stickyClient.emails;
+          const clientPhone = firstSemicolonValue(phones);
+          const contactPerson = firstSemicolonValue(contactPersons);
+          const clientEmail = firstSemicolonValue(emails);
+
+          // Prefer CSV client, then sticky, then site, then a serial/machine fallback.
+          const resolvedClientName =
+            clientNameRaw ||
+            stickyClient.name ||
+            site ||
+            (serialNumber
+              ? `Imported serial ${serialNumber}`
+              : `Imported ${machineName || originalMachineName || "machine"}`);
+          const resolvedLocation =
+            clientLocationRaw ||
+            stickyClient.location ||
+            site ||
+            undefined;
+
+          const clientResult = await ensureClient({
+            name: resolvedClientName,
+            phone: clientPhone || undefined,
+            location: resolvedLocation,
+            contactPerson: contactPerson || undefined,
+            email: clientEmail || undefined,
+          });
+          if (clientResult.created) clientsCreated += 1;
+          else if (clientResult.updated) clientsUpdated += 1;
+
+          const product = await resolveProduct({
+            productName: machineName || originalMachineName || "Unknown machine",
+            alternateName: originalMachineName,
+            manufacturer: manufacturer || undefined,
+          });
+
+          // Keep machine notes free of import metadata (legacy names, emails, etc.).
+          const noteParts: string[] = [];
+
+          const incoming = {
+            clientName: resolvedClientName,
+            clientPhone: clientPhone || undefined,
+            clientLocation: resolvedLocation,
+            contactPerson: contactPerson || undefined,
+            productId: product.productId,
+            productName: product.productName,
+            category: product.category || undefined,
+            serialNumber: serialNumber || undefined,
+            site: site || undefined,
+            installationDate,
+            warrantyUntil,
+            nextServiceDate: nextServiceDate || serviceNextServiceDate,
+            manufacturer: manufacturer || undefined,
+            model: modelNumber || undefined,
+            noteParts,
+          };
+
+          let machineDoc: any = null;
+          if (serialNumber) {
+            machineDoc = await InstalledMachine.findOne({
+              org_id,
+              serialNumber,
+              isActive: { $ne: false },
+            });
+          }
+          if (!machineDoc) {
+            const lookup: Record<string, any> = {
+              org_id,
+              productId: product.productId,
+              "client.name": new RegExp(
+                `^${escapeRegex(resolvedClientName)}$`,
+                "i",
+              ),
+              isActive: { $ne: false },
+            };
+            if (site) lookup.installationLocation = site;
+            else if (resolvedLocation) lookup["client.location"] = resolvedLocation;
+            if (!serialNumber) {
+              lookup.$or = [
+                { serialNumber: null },
+                { serialNumber: "" },
+                { serialNumber: { $exists: false } },
+              ];
+            } else {
+              lookup.serialNumber = serialNumber;
+            }
+            machineDoc = await InstalledMachine.findOne(lookup);
+          }
+
+          if (machineDoc) {
+            const changed = fillMachineFields(machineDoc, incoming);
+            if (changed) {
+              await machineDoc.save();
+              updatedCount += 1;
+            } else if (needsMachine && !needsService) {
+              // Client + machine already complete for this machine-only row.
+              skippedCount += 1;
+            }
+          } else if (needsMachine || needsService) {
+            machineDoc = await InstalledMachine.create({
+              org_id,
+              client: {
+                name: resolvedClientName,
+                number: clientPhone || undefined,
+                location: resolvedLocation,
+                contactPerson: contactPerson || undefined,
+              },
+              productId: product.productId,
+              productName: product.productName,
+              category: product.category || undefined,
+              serialNumber: serialNumber || undefined,
+              installationLocation: site || resolvedLocation || undefined,
+              installationDate,
+              warrantyUntil,
+              nextServiceDate: nextServiceDate || serviceNextServiceDate,
+              manufacturer: manufacturer || undefined,
+              model: modelNumber || undefined,
+              notes: noteParts.join(" | ") || undefined,
+              status: "active",
+              isActive: true,
+              createdBy: actorId,
+            });
+            createdCount += 1;
+          }
+
+          const machineId = machineDoc ? String(machineDoc._id) : "";
+          if (!needsService || !machineId) continue;
+
+          if (serviceId) {
+            const already = await MachineService.findOne({
+              org_id,
+              machineId,
+              notes: {
+                $regex: escapeRegex(legacyServiceMarker(serviceId)),
+              },
+            }).lean();
+            if (already) {
+              servicesSkipped += 1;
+              continue;
+            }
+          } else if (serviceDate) {
+            const already = await MachineService.findOne({
+              org_id,
+              machineId,
+              completedDate: serviceDate,
+              serviceType:
+                serviceType || serviceDescription || "Imported service",
+            }).lean();
+            if (already) {
+              servicesSkipped += 1;
+              continue;
+            }
+          }
+
+          const completedDate = serviceDate || lastServiceDate || null;
+          const scheduledDate =
+            completedDate ||
+            serviceNextServiceDate ||
+            nextServiceDate ||
+            new Date();
+
+          await MachineService.create({
+            org_id,
+            machineId,
+            woNumber: await nextWoNumber(org_id),
+            type: mapImportedServiceType(serviceType, serviceDescription),
+            status: completedDate ? "completed" : "open",
+            priority: "medium",
+            serviceType:
+              serviceType || serviceDescription || "Imported service",
+            scheduledDate,
+            completedDate,
+            technician: "",
+            notes: [
+              serviceId ? legacyServiceMarker(serviceId) : "",
+              serviceDescription || "",
+              "Imported from revised machine CSV",
+            ]
+              .filter(Boolean)
+              .join(" | "),
+          });
+          servicesCreated += 1;
+
+          const machineNext =
+            serviceNextServiceDate || nextServiceDate || undefined;
+          if (machineNext && isBlank(machineDoc.nextServiceDate)) {
+            machineDoc.nextServiceDate = machineNext;
+            await machineDoc.save();
+          }
+        } catch (rowError: any) {
+          errors.push(
+            `Row ${rowNumber}: ${rowError?.message || "Failed to import row"}`,
+          );
+          skippedCount += 1;
+        }
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: `Revised upload complete: ${createdCount} machines created, ${updatedCount} updated, ${servicesCreated} services added` +
+          (clientsCreated || clientsUpdated
+            ? ` (${clientsCreated} clients created, ${clientsUpdated} clients filled)`
+            : ""),
+        data: {
+          createdCount,
+          updatedCount,
+          clientsCreated,
+          clientsUpdated,
+          servicesCreated,
+          servicesSkipped,
+          skippedCount,
+          errors,
+        },
+      });
+    } catch (error: any) {
+      return res.status(500).json({
+        success: false,
+        message: error.message || "Failed to bulk upload revised machines",
       });
     } finally {
       if (file?.path) {

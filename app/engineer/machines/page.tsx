@@ -16,9 +16,15 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { useToast } from "@/hooks/use-toast"
-import { AlertTriangle, ArrowLeft, Clock, Download, MapPin, Phone, Search, Ticket, UserRound, Users, Wrench } from "lucide-react"
+import { AlertTriangle, ArrowLeft, Clock, Download, FileText, MapPin, Phone, Search, Ticket, UserRound, Users, Wrench } from "lucide-react"
 import { downloadMachineHistoryPdf, loadReportBranding } from "@/lib/engineer-reports-pdf"
 import { cleanActivityLabel } from "@/lib/engineer-activity"
+import {
+  machineCoverageLine,
+  machineMetaLine,
+  resolveUploadUrl,
+  stripLegacyNotes,
+} from "@/lib/machine-display"
 
 type Machine = {
   _id: string
@@ -29,7 +35,13 @@ type Machine = {
   installationLocation?: string
   installationDate?: string
   installedBy?: string
+  manufacturer?: string
+  model?: string
+  warrantyUntil?: string
   notes?: string
+  serviceContractUrl?: string
+  serviceContractName?: string
+  serviceContractUploadedAt?: string
   client?: {
     name?: string
     number?: string
@@ -106,7 +118,7 @@ function buildTimeline(machine: Machine, payload: any): TimelineEvent[] {
       status: "completed",
       when: machine.installationDate,
       person: machine.installedBy,
-      detail: machine.installationLocation || machine.notes,
+      detail: machine.installationLocation || stripLegacyNotes(machine.notes) || undefined,
       raisedAt: machine.installationDate,
       resolvedAt: machine.installationDate,
     })
@@ -306,7 +318,19 @@ function EngineerMachinesInner() {
     setHistoryEvents(buildTimeline(machine, null))
     try {
       const res = await engineeringApi.getAssetHistory(machine._id)
-      setHistoryEvents(buildTimeline(machine, res.data || res))
+      const payload = res.data || res
+      const asset = (payload?.asset || {}) as Partial<Machine>
+      const merged: Machine = {
+        ...machine,
+        ...asset,
+        _id: machine._id,
+        productName: asset.productName || machine.productName,
+        client: asset.client || machine.client,
+        notes: stripLegacyNotes(asset.notes || machine.notes) || undefined,
+      }
+      setHistoryMachine(merged)
+      patchMachine(machine._id, merged)
+      setHistoryEvents(buildTimeline(merged, payload))
     } catch (error) {
       console.error(error)
       setHistoryEvents(buildTimeline(machine, null))
@@ -367,13 +391,18 @@ function EngineerMachinesInner() {
         attendant: personInCharge(machine)?.name,
         installedBy: machine.installedBy,
         installationDate: machine.installationDate,
+        manufacturer: machine.manufacturer,
+        model: machine.model,
+        warrantyUntil: machine.warrantyUntil,
+        nextServiceDate: machine.nextServiceDate,
+        serviceContractName: machine.serviceContractName,
         events: (timeline || []).map((event) => ({
           kind: event.kind,
           title: event.title,
           status: event.status,
           when: event.when,
           person: event.person,
-          detail: event.detail,
+          detail: stripLegacyNotes(event.detail) || event.detail,
         })),
         branding,
       })
@@ -573,16 +602,52 @@ function EngineerMachinesInner() {
               </DialogHeader>
               <p className="text-xs text-muted-foreground">
                 {[
-                  historyMachine.serialNumber ? `SN ${historyMachine.serialNumber}` : "",
+                  machineMetaLine(historyMachine),
                   selected?.name,
-                  historyMachine.installationLocation || selected?.location,
                 ]
                   .filter(Boolean)
                   .join(" · ")}
               </p>
+              {machineCoverageLine(historyMachine) ? (
+                <p className="text-xs text-amber-800">{machineCoverageLine(historyMachine)}</p>
+              ) : null}
 
               <div className="rounded-md border bg-slate-50 p-2.5 text-sm">
-                <p className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                      Manufacturer
+                    </p>
+                    <p className="mt-1">{historyMachine.manufacturer || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                      Model
+                    </p>
+                    <p className="mt-1">{historyMachine.model || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                      Warranty
+                    </p>
+                    <p className="mt-1">
+                      {historyMachine.warrantyUntil
+                        ? new Date(historyMachine.warrantyUntil).toLocaleDateString()
+                        : "—"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                      Next service
+                    </p>
+                    <p className="mt-1">
+                      {historyMachine.nextServiceDate
+                        ? new Date(historyMachine.nextServiceDate).toLocaleDateString()
+                        : "—"}
+                    </p>
+                  </div>
+                </div>
+                <p className="mt-3 flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                   <UserRound className="h-3.5 w-3.5" />
                   Person in charge
                 </p>
@@ -608,6 +673,25 @@ function EngineerMachinesInner() {
                     ? ` · ${new Date(historyMachine.installationDate).toLocaleDateString()}`
                     : ""}
                 </p>
+                {historyMachine.serviceContractUrl ? (
+                  <div className="mt-3 rounded-md border bg-white px-2.5 py-2">
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                      Service contract
+                    </p>
+                    <p className="mt-1 truncate text-sm font-medium">
+                      {historyMachine.serviceContractName || "Service contract"}
+                    </p>
+                    <a
+                      href={resolveUploadUrl(historyMachine.serviceContractUrl)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline"
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      View / Download
+                    </a>
+                  </div>
+                ) : null}
               </div>
 
               <div className="flex flex-wrap gap-2">
@@ -620,6 +704,18 @@ function EngineerMachinesInner() {
                   <Download className="mr-1.5 h-3.5 w-3.5" />
                   {downloadingId === historyMachine._id ? "Preparing…" : "Download history"}
                 </Button>
+                {historyMachine.serviceContractUrl ? (
+                  <Button size="sm" variant="outline" className="h-8" asChild>
+                    <a
+                      href={resolveUploadUrl(historyMachine.serviceContractUrl)}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <FileText className="mr-1.5 h-3.5 w-3.5" />
+                      Service contract
+                    </a>
+                  </Button>
+                ) : null}
                 <Button
                   size="sm"
                   variant="outline"
@@ -713,13 +809,16 @@ function EngineerMachinesInner() {
                         <div className="min-w-0">
                           <p className="font-medium">{machine.productName}</p>
                           <p className="text-xs text-muted-foreground">
-                            {[
-                              machine.serialNumber ? `SN ${machine.serialNumber}` : "",
-                              machine.installationLocation || selected.location,
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
+                            {machineMetaLine(machine) ||
+                              [machine.serialNumber ? `SN ${machine.serialNumber}` : "", selected.location]
+                                .filter(Boolean)
+                                .join(" · ")}
                           </p>
+                          {machineCoverageLine(machine) ? (
+                            <p className="mt-1 text-[11px] text-amber-800">
+                              {machineCoverageLine(machine)}
+                            </p>
+                          ) : null}
                         </div>
                         <EngineerStatusBadge status={machine.status || "active"} />
                       </div>
@@ -727,6 +826,7 @@ function EngineerMachinesInner() {
                         {charge
                           ? `In charge: ${charge.name}${charge.role ? ` · ${charge.role}` : ""}`
                           : "No person in charge recorded"}
+                        {machine.serviceContractUrl ? " · Contract on file" : ""}
                       </p>
                       <div className="mt-3 flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
                         <Button
@@ -747,6 +847,18 @@ function EngineerMachinesInner() {
                           <Download className="mr-1.5 h-3.5 w-3.5" />
                           {downloadingId === machine._id ? "Preparing…" : "Download history"}
                         </Button>
+                        {machine.serviceContractUrl ? (
+                          <Button size="sm" variant="outline" className="h-8" asChild>
+                            <a
+                              href={resolveUploadUrl(machine.serviceContractUrl)}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              <FileText className="mr-1.5 h-3.5 w-3.5" />
+                              Contract
+                            </a>
+                          </Button>
+                        ) : null}
                         <Button
                           size="sm"
                           variant="outline"

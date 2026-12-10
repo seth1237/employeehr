@@ -42,6 +42,10 @@ export type EngineerActivityRow = {
   machineOkay?: boolean | null
   machine?: string
   serialNumber?: string
+  manufacturer?: string
+  model?: string
+  warrantyUntil?: string | Date | null
+  nextServiceDate?: string | Date | null
   facility?: string
   location?: string
   engineerName?: string
@@ -383,6 +387,11 @@ export async function downloadMachineHistoryPdf(params: {
   attendant?: string
   installedBy?: string
   installationDate?: string
+  manufacturer?: string
+  model?: string
+  warrantyUntil?: string | Date | null
+  nextServiceDate?: string | Date | null
+  serviceContractName?: string
   events: MachineHistoryEvent[]
   branding?: ReportBranding
 }) {
@@ -395,14 +404,23 @@ export async function downloadMachineHistoryPdf(params: {
     { label: "Location", value: params.location || "—" },
     {
       label: "Machine",
-      value: [params.machineName, params.serialNumber ? `SN ${params.serialNumber}` : "", params.status ? prettyStatus(params.status) : ""]
+      value: [
+        params.machineName,
+        params.manufacturer,
+        params.model ? `Model ${params.model}` : "",
+        params.serialNumber ? `SN ${params.serialNumber}` : "",
+        params.status ? prettyStatus(params.status) : "",
+      ]
         .filter(Boolean)
         .join(" · "),
     },
     {
-      label: "In charge / installed",
+      label: "Coverage",
       value:
         [
+          params.warrantyUntil ? `Warranty ${formatDate(params.warrantyUntil)}` : "",
+          params.nextServiceDate ? `Next service ${formatDate(params.nextServiceDate)}` : "",
+          params.serviceContractName ? `Contract: ${params.serviceContractName}` : "",
           params.attendant,
           params.installedBy
             ? `Installed by ${params.installedBy}${params.installationDate ? ` · ${formatDate(params.installationDate)}` : ""}`
@@ -493,10 +511,19 @@ export async function downloadEngineerActivityPdf(params: {
         { id: "report", header: "Report", width: 91 },
       ]
   const toFieldRow = (row: EngineerActivityRow) => {
-    const machine = [row.machine, row.serialNumber ? `SN ${row.serialNumber}` : ""].filter(Boolean).join(" · ")
+    const machine = [
+      row.machine,
+      row.manufacturer,
+      row.model ? `Model ${row.model}` : "",
+      row.serialNumber ? `SN ${row.serialNumber}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ")
     const facility = [row.facility, row.location].filter(Boolean).join(" · ")
     const reportBits = [
       row.notes,
+      row.warrantyUntil ? `Warranty ${formatDate(row.warrantyUntil)}` : "",
+      row.nextServiceDate ? `Next service ${formatDate(row.nextServiceDate)}` : "",
       row.machineOkay === true ? "Machine okay" : "",
       row.machineOkay === false ? "Machine not okay" : "",
     ].filter(Boolean)

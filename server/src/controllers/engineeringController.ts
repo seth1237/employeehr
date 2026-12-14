@@ -344,7 +344,7 @@ async function enrichWorkOrders(orgId: string, services: any[]) {
   const machines = machineIds.length
     ? await InstalledMachine.find({ org_id: orgId, _id: { $in: machineIds } })
         .select(
-          "productName serialNumber client assetTag assetClass criticality manufacturer model warrantyUntil nextServiceDate installationLocation installationDate installedBy status attendant attendantNumber attendantRole photoUrl serviceContractUrl serviceContractName serviceContractUploadedAt",
+          "productName serialNumber client assetTag assetClass ownershipPlan criticality manufacturer model warrantyUntil nextServiceDate installationLocation installationDate installedBy status attendant attendantNumber attendantRole photoUrl serviceContractUrl serviceContractName serviceContractUploadedAt serviceContractStartDate serviceContractEndDate",
         )
         .lean()
     : [];
@@ -373,6 +373,7 @@ async function enrichWorkOrders(orgId: string, services: any[]) {
             client: machine.client,
             assetTag: machine.assetTag,
             assetClass: machine.assetClass,
+            ownershipPlan: machine.ownershipPlan || "sold",
             criticality: machine.criticality,
             manufacturer: machine.manufacturer,
             model: machine.model,
@@ -389,6 +390,8 @@ async function enrichWorkOrders(orgId: string, services: any[]) {
             serviceContractUrl: machine.serviceContractUrl,
             serviceContractName: machine.serviceContractName,
             serviceContractUploadedAt: machine.serviceContractUploadedAt,
+            serviceContractStartDate: machine.serviceContractStartDate,
+            serviceContractEndDate: machine.serviceContractEndDate,
           }
         : null,
     };

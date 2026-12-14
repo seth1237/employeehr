@@ -324,11 +324,12 @@ export class InstalledMachineController {
       if (andFilters.length) query.$and = andFilters;
 
       const compactFields =
-        "productName serialNumber status nextServiceDate installationLocation installationDate installedBy manufacturer model warrantyUntil notes client attendant attendantNumber attendantRole serviceContractUrl serviceContractName serviceContractUploadedAt";
+        "productName serialNumber status ownershipPlan nextServiceDate installationLocation installationDate installedBy manufacturer model warrantyUntil notes client attendant attendantNumber attendantRole serviceContractUrl serviceContractName serviceContractUploadedAt serviceContractStartDate serviceContractEndDate";
       const compactProjection = {
         productName: 1,
         serialNumber: 1,
         status: 1,
+        ownershipPlan: 1,
         nextServiceDate: 1,
         installationLocation: 1,
         installationDate: 1,
@@ -344,6 +345,8 @@ export class InstalledMachineController {
         serviceContractUrl: 1,
         serviceContractName: 1,
         serviceContractUploadedAt: 1,
+        serviceContractStartDate: 1,
+        serviceContractEndDate: 1,
       };
       const pinQuery =
         pinId && /^[0-9a-fA-F]{24}$/.test(pinId)
@@ -586,6 +589,7 @@ export class InstalledMachineController {
         isTrained,
         assetTag,
         assetClass,
+        ownershipPlan,
         criticality,
         manufacturer,
         model,
@@ -632,6 +636,12 @@ export class InstalledMachineController {
       const resolvedStatus = allowedStatus.includes(String(status || ""))
         ? String(status)
         : "active";
+      const allowedOwnership = ["sold", "placement", "piloting"];
+      const resolvedOwnership = allowedOwnership.includes(
+        String(ownershipPlan || ""),
+      )
+        ? String(ownershipPlan)
+        : "sold";
 
       const doc = await InstalledMachine.create({
         org_id,
@@ -670,6 +680,7 @@ export class InstalledMachineController {
         isTrained: Boolean(isTrained),
         assetTag: assetTag ? String(assetTag).trim() : undefined,
         assetClass: assetClass || "client_equipment",
+        ownershipPlan: resolvedOwnership,
         criticality: criticality || "B",
         manufacturer: manufacturer ? String(manufacturer).trim() : undefined,
         model: model ? String(model).trim() : undefined,
@@ -758,6 +769,7 @@ export class InstalledMachineController {
         "photoUrl",
         "assetTag",
         "assetClass",
+        "ownershipPlan",
         "criticality",
         "manufacturer",
         "model",
@@ -767,6 +779,15 @@ export class InstalledMachineController {
       const updates: any = {};
       for (const key of allowed) {
         if (req.body[key] !== undefined) updates[key] = req.body[key];
+      }
+      if (updates.ownershipPlan !== undefined) {
+        const allowedOwnership = ["sold", "placement", "piloting"];
+        if (!allowedOwnership.includes(String(updates.ownershipPlan))) {
+          return res.status(400).json({
+            success: false,
+            message: "ownershipPlan must be sold, placement, or piloting",
+          });
+        }
       }
       if (typeof updates.productName === "string") {
         updates.productName = updates.productName.trim();
@@ -874,10 +895,46 @@ export class InstalledMachineController {
           .json({ success: false, message: "Installed machine not found" });
       }
 
+      const startRaw = String(
+        (req.body as any)?.startDate ||
+          (req.body as any)?.serviceContractStartDate ||
+          "",
+      ).trim();
+      const endRaw = String(
+        (req.body as any)?.endDate ||
+          (req.body as any)?.serviceContractEndDate ||
+          "",
+      ).trim();
+      const startDate = startRaw ? new Date(startRaw) : undefined;
+      const endDate = endRaw ? new Date(endRaw) : undefined;
+      if (!startDate || Number.isNaN(startDate.getTime())) {
+        await fs.unlink(file.path).catch(() => undefined);
+        return res.status(400).json({
+          success: false,
+          message: "Contract start date is required",
+        });
+      }
+      if (!endDate || Number.isNaN(endDate.getTime())) {
+        await fs.unlink(file.path).catch(() => undefined);
+        return res.status(400).json({
+          success: false,
+          message: "Contract end date is required",
+        });
+      }
+      if (endDate < startDate) {
+        await fs.unlink(file.path).catch(() => undefined);
+        return res.status(400).json({
+          success: false,
+          message: "Contract end date must be on or after the start date",
+        });
+      }
+
       await removeServiceContractFile(machine.serviceContractUrl);
       machine.serviceContractUrl = `/uploads/service-contracts/${file.filename}`;
       machine.serviceContractName = file.originalname || file.filename;
       machine.serviceContractUploadedAt = new Date();
+      machine.serviceContractStartDate = startDate;
+      machine.serviceContractEndDate = endDate;
       await machine.save();
 
       return res.status(200).json({ success: true, data: machine.toObject() });
@@ -921,6 +978,8 @@ export class InstalledMachineController {
             serviceContractUrl: 1,
             serviceContractName: 1,
             serviceContractUploadedAt: 1,
+            serviceContractStartDate: 1,
+            serviceContractEndDate: 1,
           },
         },
         { new: true },

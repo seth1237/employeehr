@@ -35,6 +35,7 @@ export type MachineDisplayFields = {
   serialNumber?: string
   manufacturer?: string
   model?: string
+  ownershipPlan?: "sold" | "placement" | "piloting" | string
   warrantyUntil?: string | Date | null
   nextServiceDate?: string | Date | null
   installationDate?: string | Date | null
@@ -43,12 +44,39 @@ export type MachineDisplayFields = {
   status?: string
   serviceContractUrl?: string
   serviceContractName?: string
+  serviceContractStartDate?: string | Date | null
+  serviceContractEndDate?: string | Date | null
   client?: {
     name?: string
     number?: string
     location?: string
     contactPerson?: string
   }
+}
+
+export function isCompanyOwnedPlan(plan?: string | null) {
+  return plan === "placement" || plan === "piloting"
+}
+
+export function ownershipPlanLabel(plan?: string | null) {
+  if (plan === "placement") return "Placement"
+  if (plan === "piloting") return "Piloting"
+  return "Sold"
+}
+
+export function companyOwnedSurfaceClass(plan?: string | null) {
+  if (!isCompanyOwnedPlan(plan)) return ""
+  return "bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-100/80 border-emerald-200"
+}
+
+export function serviceContractPeriodLine(machine?: MachineDisplayFields | null) {
+  if (!machine) return ""
+  const start = formatDate(machine.serviceContractStartDate)
+  const end = formatDate(machine.serviceContractEndDate)
+  if (start && end) return `Contract ${start} – ${end}`
+  if (start) return `Contract from ${start}`
+  if (end) return `Contract until ${end}`
+  return ""
 }
 
 function formatDate(value?: string | Date | null) {

@@ -1154,12 +1154,18 @@ export const stockApi = {
     client.patch<any>(`/api/stock/installed-machines/${id}`, data),
   deleteInstalledMachine: (id: string) =>
     client.delete<any>(`/api/stock/installed-machines/${id}`),
-  uploadMachineServiceContract: async (id: string, file: File) => {
+  uploadMachineServiceContract: async (
+    id: string,
+    file: File,
+    dates?: { startDate: string; endDate: string },
+  ) => {
     const token = getToken();
     const headers: Record<string, string> = {};
     if (token) headers["Authorization"] = `Bearer ${token}`;
     const form = new FormData();
     form.append("file", file);
+    if (dates?.startDate) form.append("startDate", dates.startDate);
+    if (dates?.endDate) form.append("endDate", dates.endDate);
     const response = await fetch(
       `${API_URL}/api/stock/installed-machines/${id}/service-contract`,
       { method: "POST", headers, body: form },

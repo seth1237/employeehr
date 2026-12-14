@@ -20,17 +20,23 @@ import { AlertTriangle, ArrowLeft, Clock, Download, FileText, MapPin, Phone, Sea
 import { downloadMachineHistoryPdf, loadReportBranding } from "@/lib/engineer-reports-pdf"
 import { cleanActivityLabel } from "@/lib/engineer-activity"
 import {
+  companyOwnedSurfaceClass,
+  isCompanyOwnedPlan,
   machineCoverageLine,
   machineMetaLine,
+  ownershipPlanLabel,
   resolveUploadUrl,
+  serviceContractPeriodLine,
   stripLegacyNotes,
 } from "@/lib/machine-display"
+import { cn } from "@/lib/utils"
 
 type Machine = {
   _id: string
   productName: string
   serialNumber?: string
   status?: string
+  ownershipPlan?: "sold" | "placement" | "piloting"
   nextServiceDate?: string
   installationLocation?: string
   installationDate?: string
@@ -42,6 +48,8 @@ type Machine = {
   serviceContractUrl?: string
   serviceContractName?: string
   serviceContractUploadedAt?: string
+  serviceContractStartDate?: string
+  serviceContractEndDate?: string
   client?: {
     name?: string
     number?: string
@@ -611,9 +619,27 @@ function EngineerMachinesInner() {
               {machineCoverageLine(historyMachine) ? (
                 <p className="text-xs text-amber-800">{machineCoverageLine(historyMachine)}</p>
               ) : null}
+              {isCompanyOwnedPlan(historyMachine.ownershipPlan) ? (
+                <p className="text-xs font-medium text-emerald-700">
+                  {ownershipPlanLabel(historyMachine.ownershipPlan)} · company owned
+                </p>
+              ) : null}
 
-              <div className="rounded-md border bg-slate-50 p-2.5 text-sm">
+              <div
+                className={cn(
+                  "rounded-md border p-2.5 text-sm",
+                  isCompanyOwnedPlan(historyMachine.ownershipPlan)
+                    ? companyOwnedSurfaceClass(historyMachine.ownershipPlan)
+                    : "bg-slate-50",
+                )}
+              >
                 <div className="grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                      Ownership
+                    </p>
+                    <p className="mt-1">{ownershipPlanLabel(historyMachine.ownershipPlan)}</p>
+                  </div>
                   <div>
                     <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                       Manufacturer
@@ -681,6 +707,11 @@ function EngineerMachinesInner() {
                     <p className="mt-1 truncate text-sm font-medium">
                       {historyMachine.serviceContractName || "Service contract"}
                     </p>
+                    {serviceContractPeriodLine(historyMachine) ? (
+                      <p className="text-xs text-muted-foreground">
+                        {serviceContractPeriodLine(historyMachine)}
+                      </p>
+                    ) : null}
                     <a
                       href={resolveUploadUrl(historyMachine.serviceContractUrl)}
                       target="_blank"
@@ -794,7 +825,10 @@ function EngineerMachinesInner() {
                   return (
                     <div
                       key={machine._id}
-                      className="rounded-lg border p-3 text-sm"
+                      className={cn(
+                        "rounded-lg border p-3 text-sm",
+                        companyOwnedSurfaceClass(machine.ownershipPlan),
+                      )}
                       role="button"
                       tabIndex={0}
                       onClick={() => void openHistory(machine)}
@@ -814,6 +848,11 @@ function EngineerMachinesInner() {
                                 .filter(Boolean)
                                 .join(" · ")}
                           </p>
+                          {isCompanyOwnedPlan(machine.ownershipPlan) ? (
+                            <p className="mt-1 text-[11px] font-medium text-emerald-700">
+                              {ownershipPlanLabel(machine.ownershipPlan)} · company owned
+                            </p>
+                          ) : null}
                           {machineCoverageLine(machine) ? (
                             <p className="mt-1 text-[11px] text-amber-800">
                               {machineCoverageLine(machine)}
@@ -826,7 +865,9 @@ function EngineerMachinesInner() {
                         {charge
                           ? `In charge: ${charge.name}${charge.role ? ` · ${charge.role}` : ""}`
                           : "No person in charge recorded"}
-                        {machine.serviceContractUrl ? " · Contract on file" : ""}
+                        {machine.serviceContractUrl
+                          ? ` · ${serviceContractPeriodLine(machine) || "Contract on file"}`
+                          : ""}
                       </p>
                       <div className="mt-3 flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
                         <Button

@@ -15,9 +15,12 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { useToast } from "@/hooks/use-toast"
 import { Download, FileText, Star, Trash2 } from "lucide-react"
 import {
+  isCompanyOwnedPlan,
   machineCoverageLine,
   machineMetaLine,
+  ownershipPlanLabel,
   resolveUploadUrl,
+  serviceContractPeriodLine,
 } from "@/lib/machine-display"
 import { jsPDF } from "jspdf"
 import {
@@ -573,6 +576,11 @@ export default function WorkOrderDetailPage() {
           ) : machineCoverageLine(row.machine) ? (
             <p className="text-[11px] text-amber-800">{machineCoverageLine(row.machine)}</p>
           ) : null}
+          {isCompanyOwnedPlan(row.machine?.ownershipPlan) ? (
+            <p className="text-[11px] font-medium text-emerald-700">
+              {ownershipPlanLabel(row.machine?.ownershipPlan)} · company owned
+            </p>
+          ) : null}
           {row.machine?.serviceContractUrl ? (
             <a
               href={resolveUploadUrl(row.machine.serviceContractUrl)}
@@ -581,7 +589,12 @@ export default function WorkOrderDetailPage() {
               className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:underline"
             >
               <FileText className="h-3.5 w-3.5" />
-              {row.machine.serviceContractName || "Download service contract"}
+              {[
+                row.machine.serviceContractName || "Download service contract",
+                serviceContractPeriodLine(row.machine),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </a>
           ) : null}
         </CardContent>

@@ -30,7 +30,6 @@ import {
   CheckCircle2,
   AlertTriangle,
   CalendarClock,
-  RefreshCw,
   ListChecks,
   Users,
   PhoneCall,
@@ -79,8 +78,12 @@ interface InstalledMachine {
   serviceContractUrl?: string;
   serviceContractName?: string;
   serviceContractUploadedAt?: string;
+  serviceContractStartDate?: string;
+  serviceContractEndDate?: string;
   assetTag?: string;
   assetClass?: string;
+  /** sold = client owns it; placement/piloting = company still owns it */
+  ownershipPlan?: "sold" | "placement" | "piloting";
   criticality?: string;
   manufacturer?: string;
   model?: string;
@@ -88,6 +91,29 @@ interface InstalledMachine {
   notes?: string;
   invoiceId?: string;
   quotationId?: string;
+}
+
+const OWNERSHIP_PLAN_OPTIONS = [
+  { value: "sold" as const, label: "Sold" },
+  { value: "placement" as const, label: "Placement" },
+  { value: "piloting" as const, label: "Piloting" },
+];
+
+function ownershipPlanLabel(plan?: string) {
+  return (
+    OWNERSHIP_PLAN_OPTIONS.find((option) => option.value === plan)?.label ||
+    "Sold"
+  );
+}
+
+function isCompanyOwnedPlan(plan?: string) {
+  return plan === "placement" || plan === "piloting";
+}
+
+/** Soft green wash for placement / piloting machines in the list and detail panel. */
+function companyOwnedSurfaceClass(plan?: string) {
+  if (!isCompanyOwnedPlan(plan)) return "";
+  return "bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-100/80 border-emerald-200";
 }
 
 interface FacilityContact {
@@ -274,6 +300,7 @@ function machineExportRows(machines: InstalledMachine[]) {
     Manufacturer: machine.manufacturer || "",
     Model: machine.model || "",
     "Asset class": machine.assetClass || "",
+    "Ownership plan": ownershipPlanLabel(machine.ownershipPlan),
     Criticality: machine.criticality || "",
     Status: machineStatusLabel(machine.status),
     "Client name": machine.client?.name || "",
@@ -291,6 +318,8 @@ function machineExportRows(machines: InstalledMachine[]) {
     "Attendant phone": machine.attendantNumber || "",
     Trained: machine.isTrained ? "Yes" : "No",
     "Service contract": machine.serviceContractName || "",
+    "Contract start": formatMachineExportDate(machine.serviceContractStartDate),
+    "Contract end": formatMachineExportDate(machine.serviceContractEndDate),
     Notes: machine.notes || "",
   }));
 }
@@ -397,6 +426,7 @@ interface ManualAddForm {
   customFacilityLocation: string;
   customFacilityPhone: string;
   customContactPerson: string;
+  ownershipPlan: "sold" | "placement" | "piloting";
   machineCategory: string;
   machineName: string;
   serialNumber: string;
@@ -414,6 +444,16 @@ interface ManualAddForm {
   isTrained: boolean;
 }
 
+type ManualAddQueueItem = {
+  id: string;
+  clientName: string;
+  productName: string;
+  ownershipPlan: "sold" | "placement" | "piloting";
+  payload: Record<string, unknown>;
+  status: "pending" | "saving" | "done" | "error";
+  error?: string;
+};
+
 const EMPTY_MANUAL_ADD_FORM: ManualAddForm = {
   facilityMode: "existing",
   clientKey: "",
@@ -421,6 +461,7 @@ const EMPTY_MANUAL_ADD_FORM: ManualAddForm = {
   customFacilityLocation: "",
   customFacilityPhone: "",
   customContactPerson: "",
+  ownershipPlan: "sold",
   machineCategory: "",
   machineName: "",
   serialNumber: "",
@@ -437,6 +478,27 @@ const EMPTY_MANUAL_ADD_FORM: ManualAddForm = {
   notes: "",
   isTrained: false,
 };
+
+function clearManualMachineFields(prev: ManualAddForm): ManualAddForm {
+  return {
+    ...prev,
+    machineCategory: "",
+    machineName: "",
+    serialNumber: "",
+    installationLocation: "",
+    installationDepartment: "",
+    installationDate: "",
+    warrantyUntil: "",
+    installedBy: "",
+    status: "active",
+    nextServiceDate: "",
+    attendant: "",
+    attendantRole: "",
+    attendantNumber: "",
+    notes: "",
+    isTrained: false,
+  };
+}
 
 const SERVICE_TYPE_OPTIONS = [
   "Annual Service",
@@ -757,6 +819,8 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
   const [showManualAddDialog, setShowManualAddDialog] = useState(false);
   const [manualAddForm, setManualAddForm] =
     useState<ManualAddForm>(EMPTY_MANUAL_ADD_FORM);
+  const manualAddQueueRef = useRef<ManualAddQueueItem[]>([]);
+  const manualAddQueueProcessing = useRef(false);
   const [facilitySearchQuery, setFacilitySearchQuery] = useState("");
   const [facilitySearchOpen, setFacilitySearchOpen] = useState(false);
   const [products, setProducts] = useState<any[]>([]);
@@ -767,6 +831,13 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
   const [uploadingMachines, setUploadingMachines] = useState(false);
   const [uploadingRevisedMachines, setUploadingRevisedMachines] = useState(false);
   const [uploadingContract, setUploadingContract] = useState(false);
+  const [contractUploadMachine, setContractUploadMachine] =
+    useState<InstalledMachine | null>(null);
+  const [pendingContractFile, setPendingContractFile] = useState<File | null>(
+    null,
+  );
+  const [contractStartDate, setContractStartDate] = useState("");
+  const [contractEndDate, setContractEndDate] = useState("");
   const machineFileInputRef = useRef<HTMLInputElement | null>(null);
   const revisedMachineFileInputRef = useRef<HTMLInputElement | null>(null);
   const contractFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -951,10 +1022,10 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
             : Promise.resolve({ success: true, data: [] }),
           api.crm.getTickets().catch(() => ({ success: false, data: [] })),
           stockApi
-            .getAccountsClients(1, 50)
+            .getAccountsClients(1, 100)
             .catch(() => ({ success: false, data: [] })),
           stockApi
-            .getSavedClients(1, 50)
+            .getSavedClients(1, 100)
             .catch(() => ({ success: false, data: [] })),
           stockApi
             .getClientGroups()
@@ -1115,14 +1186,49 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
     return result;
   }, [customers, clientSearch, clientSortBy, groupFilter, clientGroups]);
 
+  // Facility picker for manual add: CRM/accounts clients ∪ every distinct
+  // InstalledMachine client (including facilities never saved as StockClients).
+  const facilityOptions = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const row of customers) {
+      if (!row?.key) continue;
+      map.set(row.key, row);
+    }
+    for (const machine of machines) {
+      const name = String(machine.client?.name || "").trim();
+      if (!name) continue;
+      const key = buildClientKey(
+        machine.client?.name,
+        machine.client?.number,
+        machine.client?.location,
+      );
+      if (map.has(key)) continue;
+      map.set(key, {
+        key,
+        client: {
+          name,
+          number: String(machine.client?.number || "").trim(),
+          location: String(machine.client?.location || "").trim(),
+          contactPerson: machine.client?.contactPerson,
+        },
+        contacts: [],
+        groupIds: [],
+        isSavedClient: false,
+        fromInstalledMachine: true,
+      });
+    }
+    return Array.from(map.values());
+  }, [customers, machines]);
+
   const selectedManualFacility = useMemo(
-    () => customers.find((c) => c.key === manualAddForm.clientKey) || null,
-    [customers, manualAddForm.clientKey],
+    () =>
+      facilityOptions.find((c) => c.key === manualAddForm.clientKey) || null,
+    [facilityOptions, manualAddForm.clientKey],
   );
 
   const manualAddFacilityMatches = useMemo(() => {
     const q = facilitySearchQuery.trim().toLowerCase();
-    let result = [...customers];
+    let result = [...facilityOptions];
     if (q) {
       result = result.filter((c: any) => {
         const name = String(c.client?.name || "").toLowerCase();
@@ -1141,7 +1247,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
       String(a.client?.name || "").localeCompare(String(b.client?.name || "")),
     );
     return result.slice(0, 80);
-  }, [customers, facilitySearchQuery]);
+  }, [facilityOptions, facilitySearchQuery]);
 
   const openContactsDialog = (clientRow: any) => {
     setActiveCRMClient(clientRow);
@@ -2578,6 +2684,8 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
       serviceContractUrl: updated.serviceContractUrl,
       serviceContractName: updated.serviceContractName,
       serviceContractUploadedAt: updated.serviceContractUploadedAt,
+      serviceContractStartDate: updated.serviceContractStartDate,
+      serviceContractEndDate: updated.serviceContractEndDate,
     };
     setMachines((prev) =>
       prev.map((m) => (m._id === next._id ? { ...m, ...next } : m)),
@@ -2587,16 +2695,53 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
     );
   };
 
-  const uploadServiceContract = async (machine: InstalledMachine, file: File) => {
-    if (!machine._id) return;
+  const openContractUploadDialog = (machine: InstalledMachine, file: File) => {
+    setContractUploadMachine(machine);
+    setPendingContractFile(file);
+    setContractStartDate(toInputDate(machine.serviceContractStartDate));
+    setContractEndDate(toInputDate(machine.serviceContractEndDate));
+  };
+
+  const closeContractUploadDialog = () => {
+    setContractUploadMachine(null);
+    setPendingContractFile(null);
+    setContractStartDate("");
+    setContractEndDate("");
+    if (contractFileInputRef.current) contractFileInputRef.current.value = "";
+  };
+
+  const uploadServiceContract = async () => {
+    if (!contractUploadMachine?._id || !pendingContractFile) return;
+    if (!contractStartDate || !contractEndDate) {
+      toast({
+        title: "Contract dates required",
+        description: "Enter when the contract starts and ends.",
+        variant: "destructive",
+      });
+      return;
+    }
+    if (new Date(contractEndDate) < new Date(contractStartDate)) {
+      toast({
+        title: "Invalid dates",
+        description: "End date must be on or after the start date.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     setUploadingContract(true);
     try {
-      const res = await stockApi.uploadMachineServiceContract(machine._id, file);
+      const res = await stockApi.uploadMachineServiceContract(
+        contractUploadMachine._id,
+        pendingContractFile,
+        { startDate: contractStartDate, endDate: contractEndDate },
+      );
       if (res?.data) applyMachineUpdate(res.data);
       toast({
         title: "Service contract saved",
-        description: file.name,
+        description: pendingContractFile.name,
       });
+      closeContractUploadDialog();
     } catch (err: any) {
       toast({
         title: "Upload failed",
@@ -2605,7 +2750,6 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
       });
     } finally {
       setUploadingContract(false);
-      if (contractFileInputRef.current) contractFileInputRef.current.value = "";
     }
   };
 
@@ -2623,6 +2767,8 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
           serviceContractUrl: undefined,
           serviceContractName: undefined,
           serviceContractUploadedAt: undefined,
+          serviceContractStartDate: undefined,
+          serviceContractEndDate: undefined,
         });
       }
       toast({ title: "Service contract removed" });
@@ -2672,6 +2818,10 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
     }
   };
 
+  const syncManualAddQueue = (items: ManualAddQueueItem[]) => {
+    manualAddQueueRef.current = items;
+  };
+
   const openManualAddDialog = () => {
     setSection("machines");
     setShowCandidates(false);
@@ -2681,9 +2831,77 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
     setFacilitySearchQuery("");
     setFacilitySearchOpen(false);
     setShowManualAddDialog(true);
+    // Ensure facility list includes every distinct machine client, not just the first page.
+    void stockApi
+      .getInstalledMachines()
+      .then((allRes) => {
+        if (Array.isArray(allRes?.data)) {
+          setMachines(allRes.data as InstalledMachine[]);
+        }
+      })
+      .catch(() => {
+        // Keep whatever machines are already loaded.
+      });
   };
 
-  const saveManualMachine = async () => {
+  const drainManualAddQueue = async () => {
+    if (manualAddQueueProcessing.current) return;
+    manualAddQueueProcessing.current = true;
+    try {
+      while (true) {
+        const next = manualAddQueueRef.current.find(
+          (item) => item.status === "pending",
+        );
+        if (!next) break;
+
+        syncManualAddQueue(
+          manualAddQueueRef.current.map((item) =>
+            item.id === next.id ? { ...item, status: "saving" as const } : item,
+          ),
+        );
+
+        try {
+          const res = await stockApi.createInstalledMachine(next.payload);
+          if (!res?.success && !res?.data) {
+            throw new Error(res?.message || "Failed to create machine");
+          }
+          const created = res.data as InstalledMachine | undefined;
+          if (created?._id) {
+            setMachines((prev) => [created, ...prev]);
+          }
+          syncManualAddQueue(
+            manualAddQueueRef.current.map((item) =>
+              item.id === next.id ? { ...item, status: "done" as const } : item,
+            ),
+          );
+        } catch (err: any) {
+          const message = err?.message || "Could not add machine.";
+          syncManualAddQueue(
+            manualAddQueueRef.current.map((item) =>
+              item.id === next.id
+                ? { ...item, status: "error" as const, error: message }
+                : item,
+            ),
+          );
+          toast({
+            title: "Save failed",
+            description: `${next.productName}: ${message}`,
+            variant: "destructive",
+          });
+        }
+
+        // Pace ingestion so continuous manual entry does not flood the API.
+        await new Promise((resolve) => window.setTimeout(resolve, 450));
+      }
+    } finally {
+      manualAddQueueProcessing.current = false;
+      if (manualAddQueueRef.current.some((item) => item.status === "pending")) {
+        void drainManualAddQueue();
+      }
+    }
+  };
+
+  const enqueueManualMachine = () => {
     let clientPayload: {
       name: string;
       number?: string;
@@ -2694,12 +2912,12 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
     if (manualAddForm.facilityMode === "existing") {
       const typedName = facilitySearchQuery.trim().toLowerCase();
       const exactNameMatches = typedName
-        ? customers.filter((c) =>
+        ? facilityOptions.filter((c) =>
             namesMatch(c.client?.name, typedName),
           )
         : [];
       const customer =
-        customers.find((c) => c.key === manualAddForm.clientKey) ||
+        facilityOptions.find((c) => c.key === manualAddForm.clientKey) ||
         (exactNameMatches.length === 1 ? exactNameMatches[0] : undefined);
       if (!customer) {
         toast({
@@ -2750,57 +2968,45 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
       return;
     }
 
-    setSaving(true);
-    try {
-      const res = await stockApi.createInstalledMachine({
+    const ownershipPlan = manualAddForm.ownershipPlan || "sold";
+    const productName = manualAddForm.machineName.trim();
+    const item: ManualAddQueueItem = {
+      id: `manual-q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      clientName: clientPayload.name,
+      productName,
+      ownershipPlan,
+      status: "pending",
+      payload: {
         client: clientPayload,
-        productId: `manual-${Date.now()}`,
-        productName: manualAddForm.machineName.trim(),
+        productId: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        productName,
         category: manualAddForm.machineCategory.trim(),
         serialNumber: manualAddForm.serialNumber.trim() || undefined,
-        installationLocation: manualAddForm.installationLocation.trim() || undefined,
+        installationLocation:
+          manualAddForm.installationLocation.trim() || undefined,
         installationDepartment:
           manualAddForm.installationDepartment.trim() || undefined,
         installationDate: manualAddForm.installationDate || undefined,
         warrantyUntil: manualAddForm.warrantyUntil || undefined,
         installedBy: manualAddForm.installedBy.trim() || undefined,
         status: manualAddForm.status || "active",
+        ownershipPlan,
         nextServiceDate: manualAddForm.nextServiceDate || undefined,
         attendant: manualAddForm.attendant.trim() || undefined,
         attendantNumber: manualAddForm.attendantNumber.trim() || undefined,
         attendantRole: manualAddForm.attendantRole.trim() || undefined,
         notes: manualAddForm.notes.trim() || undefined,
         isTrained: manualAddForm.isTrained,
-      });
+      },
+    };
 
-      if (!res?.success && !res?.data) {
-        throw new Error(res?.message || "Failed to create machine");
-      }
-
-      const created = res.data;
-      if (created?._id) {
-        setMachines((prev) => [created, ...prev]);
-      } else {
-        await load({ silent: true });
-      }
-
-      toast({
-        title: "Machine added",
-        description: `${manualAddForm.machineName.trim()} registered at ${clientPayload.name}.`,
-      });
-      setShowManualAddDialog(false);
-      setManualAddForm(EMPTY_MANUAL_ADD_FORM);
-      setFacilitySearchQuery("");
-      setFacilitySearchOpen(false);
-    } catch (err: any) {
-      toast({
-        title: "Save failed",
-        description: err?.message || "Could not add machine.",
-        variant: "destructive",
-      });
-    } finally {
-      setSaving(false);
-    }
+    syncManualAddQueue([...manualAddQueueRef.current, item]);
+    setManualAddForm((prev) => clearManualMachineFields(prev));
+    toast({
+      title: "Queued for save",
+      description: `${productName} at ${clientPayload.name} — keep adding while it uploads.`,
+    });
+    void drainManualAddQueue();
   };
 
   const applyScheduleContactSelect = (value: string) => {
@@ -2970,6 +3176,44 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
       console.error(err);
       toast({
         title: "Failed to update machine",
+        description: err?.message || "Something went wrong.",
+        variant: "destructive",
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const setMachineOwnershipPlan = async (
+    machine: InstalledMachine,
+    ownershipPlan: "sold" | "placement" | "piloting",
+  ) => {
+    if ((machine.ownershipPlan || "sold") === ownershipPlan) return;
+    try {
+      setSaving(true);
+      const res = await stockApi.updateInstalledMachine(machine._id, {
+        ownershipPlan,
+      });
+      const updated = res?.data || { ownershipPlan };
+      setMachines((prev) =>
+        prev.map((row) =>
+          row._id === machine._id ? { ...row, ...updated } : row,
+        ),
+      );
+      setSelectedMachine((prev) =>
+        prev?._id === machine._id ? { ...prev, ...updated } : prev,
+      );
+      setEditingMachine((prev) =>
+        prev?._id === machine._id ? { ...prev, ...updated } : prev,
+      );
+      toast({
+        title: "Ownership plan updated",
+        description: `${machine.productName} is now marked as ${ownershipPlanLabel(ownershipPlan)}.`,
+      });
+    } catch (err: any) {
+      console.error(err);
+      toast({
+        title: "Could not update ownership plan",
         description: err?.message || "Something went wrong.",
         variant: "destructive",
       });
@@ -3271,15 +3515,6 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
             >
               <Wrench className="h-4 w-4" />
               Log Service
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => load({ silent: true })}
-              disabled={isRefreshing}
-              title="Refresh"
-            >
-              <RefreshCw className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`} />
             </Button>
           </div>
         </div>
@@ -3885,8 +4120,10 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
               <Card className="overflow-hidden shadow-sm">
                 <CardHeader className="border-b bg-muted/30 pb-3">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-                    <div>
-                      <CardTitle className="text-base">Machines registry</CardTitle>
+                    <div className="min-w-0 shrink-0">
+                      <CardTitle className="whitespace-nowrap text-base">
+                        Machines registry
+                      </CardTitle>
                       <p className="text-sm text-muted-foreground">
                         Showing {filteredMachines.length} of {machines.length} machines
                       </p>
@@ -3996,9 +4233,11 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                                 className={`cursor-pointer border-b align-top transition-colors hover:bg-muted/40 ${
                                   selectedMachine?._id === m._id
                                     ? "bg-primary/10"
-                                    : index % 2 === 0
-                                      ? "bg-white"
-                                      : "bg-muted/20"
+                                    : isCompanyOwnedPlan(m.ownershipPlan)
+                                      ? companyOwnedSurfaceClass(m.ownershipPlan)
+                                      : index % 2 === 0
+                                        ? "bg-white"
+                                        : "bg-muted/20"
                                 }`}
                               >
                                 <td className="px-3 py-2 align-top">
@@ -4014,6 +4253,11 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                                         SN: {m.serialNumber}
                                       </div>
                                     )}
+                                    {isCompanyOwnedPlan(m.ownershipPlan) ? (
+                                      <div className="mt-0.5 text-[11px] font-medium text-emerald-700">
+                                        {ownershipPlanLabel(m.ownershipPlan)} · company owned
+                                      </div>
+                                    ) : null}
                                     {m.serviceContractUrl ? (
                                       <div className="mt-0.5 flex items-center gap-1 text-[11px] text-teal-700">
                                         <FileText className="h-3 w-3" />
@@ -4119,7 +4363,10 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                         {pagedMachines.map((m) => (
                           <MobileCard
                             key={m._id}
-                            className="hover:bg-slate-50"
+                            className={cn(
+                              "hover:bg-slate-50",
+                              companyOwnedSurfaceClass(m.ownershipPlan),
+                            )}
                             aria-label="View machine details"
                             onClick={() => setSelectedMachine(m)}
                           >
@@ -4127,6 +4374,11 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                               <div>
                                 <h3 className="font-medium text-foreground">{m.productName}</h3>
                                 {m.serialNumber && <p className="text-xs text-muted-foreground mt-0.5">SN: {m.serialNumber}</p>}
+                                {isCompanyOwnedPlan(m.ownershipPlan) ? (
+                                  <p className="mt-0.5 text-[11px] font-medium text-emerald-700">
+                                    {ownershipPlanLabel(m.ownershipPlan)} · company owned
+                                  </p>
+                                ) : null}
                               </div>
                               <Badge variant="outline" className={`rounded-full px-2 py-0 text-[10px] capitalize ${machineStatusTone(m.status)}`}>
                                 {m.status || "active"}
@@ -4242,9 +4494,30 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                 <div className="mx-auto mb-1 hidden h-1.5 w-12 rounded-full bg-slate-300 max-lg:block" />
               ) : null}
               {selectedMachine ? (
-                <Card className="overflow-hidden shadow-sm">
-                  <CardHeader className="flex flex-row items-center justify-between border-b bg-muted/30 pb-3">
-                    <CardTitle className="text-base">Machine details</CardTitle>
+                <Card
+                  className={cn(
+                    "overflow-hidden shadow-sm",
+                    isCompanyOwnedPlan(selectedMachine.ownershipPlan)
+                      ? "border-emerald-200"
+                      : "",
+                  )}
+                >
+                  <CardHeader
+                    className={cn(
+                      "flex flex-row items-center justify-between border-b pb-3",
+                      isCompanyOwnedPlan(selectedMachine.ownershipPlan)
+                        ? "bg-gradient-to-r from-emerald-100 via-teal-50 to-emerald-50"
+                        : "bg-muted/30",
+                    )}
+                  >
+                    <div>
+                      <CardTitle className="text-base">Machine details</CardTitle>
+                      {isCompanyOwnedPlan(selectedMachine.ownershipPlan) ? (
+                        <p className="mt-0.5 text-xs font-medium text-emerald-800">
+                          {ownershipPlanLabel(selectedMachine.ownershipPlan)} · company owned
+                        </p>
+                      ) : null}
+                    </div>
                     <div className="flex items-center gap-2">
                       {machineSearch.trim() ? (
                         <Button
@@ -4267,7 +4540,14 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                       </Button>
                     </div>
                   </CardHeader>
-                  <CardContent className="pt-6 space-y-4">
+                  <CardContent
+                    className={cn(
+                      "pt-6 space-y-4",
+                      isCompanyOwnedPlan(selectedMachine.ownershipPlan)
+                        ? "bg-gradient-to-b from-emerald-50/70 to-white"
+                        : "",
+                    )}
+                  >
                     <div>
                       <Label className="text-xs uppercase tracking-wider text-muted-foreground">
                         Machine Name
@@ -4287,6 +4567,45 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                         </p>
                       </div>
                     )}
+
+                    <div className="space-y-2">
+                      <Label className="text-xs uppercase tracking-wider text-muted-foreground">
+                        Ownership
+                      </Label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {OWNERSHIP_PLAN_OPTIONS.map((option) => {
+                          const active =
+                            (selectedMachine.ownershipPlan || "sold") ===
+                            option.value;
+                          const companyOwned = isCompanyOwnedPlan(option.value);
+                          return (
+                            <Button
+                              key={option.value}
+                              type="button"
+                              size="sm"
+                              variant={active ? "default" : "outline"}
+                              disabled={saving || isEngineerView}
+                              className={cn(
+                                active && companyOwned
+                                  ? "border-emerald-600 bg-gradient-to-br from-emerald-600 to-teal-600 text-white hover:from-emerald-600 hover:to-teal-600"
+                                  : "",
+                                !active && companyOwned
+                                  ? "border-emerald-200 bg-emerald-50/60 text-emerald-900 hover:bg-emerald-100"
+                                  : "",
+                              )}
+                              onClick={() =>
+                                void setMachineOwnershipPlan(
+                                  selectedMachine,
+                                  option.value,
+                                )
+                              }
+                            >
+                              {option.label}
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    </div>
 
                     {(selectedMachine.assetTag || selectedMachine.manufacturer || selectedMachine.model) && (
                       <div>
@@ -4444,7 +4763,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                         accept=".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,application/pdf"
                         onChange={(e) => {
                           const file = e.target.files?.[0];
-                          if (file) void uploadServiceContract(selectedMachine, file);
+                          if (file) openContractUploadDialog(selectedMachine, file);
                         }}
                       />
                       {selectedMachine.serviceContractUrl ? (
@@ -4455,7 +4774,21 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                               <p className="truncate text-sm font-medium">
                                 {selectedMachine.serviceContractName || "Service contract"}
                               </p>
-                              {selectedMachine.serviceContractUploadedAt ? (
+                              {selectedMachine.serviceContractStartDate ||
+                              selectedMachine.serviceContractEndDate ? (
+                                <p className="text-xs text-muted-foreground">
+                                  {[
+                                    selectedMachine.serviceContractStartDate
+                                      ? `From ${formatDate(selectedMachine.serviceContractStartDate)}`
+                                      : "",
+                                    selectedMachine.serviceContractEndDate
+                                      ? `to ${formatDate(selectedMachine.serviceContractEndDate)}`
+                                      : "",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" ")}
+                                </p>
+                              ) : selectedMachine.serviceContractUploadedAt ? (
                                 <p className="text-xs text-muted-foreground">
                                   Saved {formatDate(selectedMachine.serviceContractUploadedAt)}
                                 </p>
@@ -5044,7 +5377,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <Label>Location (optional)</Label>
+                    <Label className="font-light text-muted-foreground">Location (optional)</Label>
                     <Input
                       value={manualAddForm.customFacilityLocation}
                       onChange={(e) =>
@@ -5057,7 +5390,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                     />
                   </div>
                   <div>
-                    <Label>Phone (optional)</Label>
+                    <Label className="font-light text-muted-foreground">Phone (optional)</Label>
                     <Input
                       value={manualAddForm.customFacilityPhone}
                       onChange={(e) =>
@@ -5071,7 +5404,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                   </div>
                 </div>
                 <div>
-                  <Label>Contact person (optional)</Label>
+                  <Label className="font-light text-muted-foreground">Contact person (optional)</Label>
                   <Input
                     value={manualAddForm.customContactPerson}
                     onChange={(e) =>
@@ -5117,7 +5450,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
 
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <Label>Serial number (optional)</Label>
+                <Label className="font-light text-muted-foreground">Serial number (optional)</Label>
                 <Input
                   value={manualAddForm.serialNumber}
                   onChange={(e) =>
@@ -5130,7 +5463,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                 />
               </div>
               <div>
-                <Label>Installation location (optional)</Label>
+                <Label className="font-light text-muted-foreground">Installation location (optional)</Label>
                 <Input
                   value={manualAddForm.installationLocation}
                   onChange={(e) =>
@@ -5146,7 +5479,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
 
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <Label>Department (optional)</Label>
+                <Label className="font-light text-muted-foreground">Department (optional)</Label>
                 <Input
                   value={manualAddForm.installationDepartment}
                   onChange={(e) =>
@@ -5180,7 +5513,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
 
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <Label>Installation date (optional)</Label>
+                <Label className="font-light text-muted-foreground">Installation date (optional)</Label>
                 <Input
                   type="date"
                   value={manualAddForm.installationDate}
@@ -5193,7 +5526,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                 />
               </div>
               <div>
-                <Label>Warranty until (optional)</Label>
+                <Label className="font-light text-muted-foreground">Warranty until (optional)</Label>
                 <Input
                   type="date"
                   value={manualAddForm.warrantyUntil}
@@ -5209,7 +5542,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
 
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <Label>Installed by (optional)</Label>
+                <Label className="font-light text-muted-foreground">Installed by (optional)</Label>
                 <select
                   className="mt-1 w-full rounded border px-3 py-2 text-sm"
                   value={manualAddForm.installedBy}
@@ -5232,7 +5565,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                 </select>
               </div>
               <div>
-                <Label>Next service date (optional)</Label>
+                <Label className="font-light text-muted-foreground">Next service date (optional)</Label>
                 <Input
                   type="date"
                   value={manualAddForm.nextServiceDate}
@@ -5248,7 +5581,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
 
             <div className="grid grid-cols-3 gap-4">
               <div>
-                <Label>Attendant role (optional)</Label>
+                <Label className="font-light text-muted-foreground">Attendant role (optional)</Label>
                 <select
                   className="mt-1 w-full rounded border px-3 py-2 text-sm"
                   value={manualAddForm.attendantRole}
@@ -5268,7 +5601,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                 </select>
               </div>
               <div>
-                <Label>Attendant name (optional)</Label>
+                <Label className="font-light text-muted-foreground">Attendant name (optional)</Label>
                 <Input
                   value={manualAddForm.attendant}
                   onChange={(e) =>
@@ -5280,7 +5613,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                 />
               </div>
               <div>
-                <Label>Attendant phone (optional)</Label>
+                <Label className="font-light text-muted-foreground">Attendant phone (optional)</Label>
                 <Input
                   value={manualAddForm.attendantNumber}
                   onChange={(e) =>
@@ -5294,7 +5627,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
             </div>
 
             <div>
-              <Label>Notes (optional)</Label>
+              <Label className="font-light text-muted-foreground">Notes (optional)</Label>
               <textarea
                 value={manualAddForm.notes}
                 onChange={(e) =>
@@ -5307,6 +5640,43 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                 rows={3}
                 placeholder="Any additional notes"
               />
+            </div>
+
+            <div className="space-y-2">
+              <Label>Ownership</Label>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {OWNERSHIP_PLAN_OPTIONS.map((option) => {
+                  const active = manualAddForm.ownershipPlan === option.value;
+                  const companyOwned = isCompanyOwnedPlan(option.value);
+                  return (
+                    <Button
+                      key={option.value}
+                      type="button"
+                      size="sm"
+                      variant={active ? "default" : "outline"}
+                      className={cn(
+                        active && companyOwned
+                          ? "border-emerald-600 bg-gradient-to-br from-emerald-600 to-teal-600 text-white hover:from-emerald-600 hover:to-teal-600"
+                          : "",
+                        !active && companyOwned
+                          ? "border-emerald-200 bg-emerald-50/60 text-emerald-900 hover:bg-emerald-100"
+                          : "",
+                      )}
+                      onClick={() =>
+                        setManualAddForm((prev) => ({
+                          ...prev,
+                          ownershipPlan: option.value,
+                        }))
+                      }
+                    >
+                      {option.label}
+                    </Button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Sale = client owned. Placement / Piloting = company owned.
+              </p>
             </div>
 
             <div className="flex items-center gap-2">
@@ -5324,19 +5694,77 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
               </Label>
             </div>
 
-            <div className="flex gap-2 pt-2">
+            <div className="flex flex-col gap-2 pt-2 sm:flex-row">
               <Button
-                onClick={() => void saveManualMachine()}
-                disabled={saving}
+                onClick={enqueueManualMachine}
                 className="flex-1"
               >
-                {saving ? "Saving..." : "Add Machine"}
+                Save &amp; add another
               </Button>
               <Button
                 variant="outline"
                 onClick={() => setShowManualAddDialog(false)}
               >
+                Close
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(contractUploadMachine && pendingContractFile)}
+        onOpenChange={(open) => {
+          if (!open) closeContractUploadDialog();
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Contract period</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              {pendingContractFile?.name
+                ? `Set when ${pendingContractFile.name} is active for ${
+                    contractUploadMachine?.productName || "this machine"
+                  }.`
+                : "Set when this service contract is active."}
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="contract-start-date">From</Label>
+                <Input
+                  id="contract-start-date"
+                  type="date"
+                  value={contractStartDate}
+                  onChange={(event) => setContractStartDate(event.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="contract-end-date">To</Label>
+                <Input
+                  id="contract-end-date"
+                  type="date"
+                  value={contractEndDate}
+                  onChange={(event) => setContractEndDate(event.target.value)}
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={closeContractUploadDialog}
+                disabled={uploadingContract}
+              >
                 Cancel
+              </Button>
+              <Button
+                type="button"
+                onClick={() => void uploadServiceContract()}
+                disabled={uploadingContract || !contractStartDate || !contractEndDate}
+              >
+                {uploadingContract ? "Uploading..." : "Save contract"}
               </Button>
             </div>
           </div>

@@ -26,6 +26,11 @@ interface IInstalledMachine {
     | "in_workshop";
   assetTag?: string;
   assetClass?: "client_equipment" | "infrastructure" | "tool";
+  /**
+   * Who owns the machine while it sits at the client.
+   * sold = belongs to the client; placement/piloting = still company-owned.
+   */
+  ownershipPlan?: "sold" | "placement" | "piloting";
   criticality?: "A" | "B" | "C";
   manufacturer?: string;
   model?: string;
@@ -46,6 +51,8 @@ interface IInstalledMachine {
   serviceContractUrl?: string;
   serviceContractName?: string;
   serviceContractUploadedAt?: Date;
+  serviceContractStartDate?: Date;
+  serviceContractEndDate?: Date;
   visitId?: string;
   qrToken?: string;
   qrGeneratedAt?: Date;
@@ -92,6 +99,12 @@ const installedMachineSchema = new Schema<IInstalledMachine>(
       default: "client_equipment",
       index: true,
     },
+    ownershipPlan: {
+      type: String,
+      enum: ["sold", "placement", "piloting"],
+      default: "sold",
+      index: true,
+    },
     criticality: {
       type: String,
       enum: ["A", "B", "C"],
@@ -116,6 +129,8 @@ const installedMachineSchema = new Schema<IInstalledMachine>(
     serviceContractUrl: { type: String },
     serviceContractName: { type: String },
     serviceContractUploadedAt: { type: Date },
+    serviceContractStartDate: { type: Date },
+    serviceContractEndDate: { type: Date },
     visitId: { type: String, index: true },
     qrToken: { type: String, unique: true, sparse: true, index: true },
     qrGeneratedAt: { type: Date },

@@ -388,9 +388,17 @@ export class EmailMarketingController {
         mailKey: "sales",
       })
       if (!sent) {
-        return res.status(500).json({ success: false, message: "SMTP did not accept the test email" })
+        return res.status(500).json({
+          success: false,
+          message:
+            "SMTP did not accept the test email. Configure company SMTP under email settings, or connect Listmonk for this organization.",
+        })
       }
-      return res.status(200).json({ success: true, message: `Test email sent to ${to}` })
+      return res.status(200).json({
+        success: true,
+        message: `Test email sent to ${to} via company SMTP`,
+        meta: { engine: "smtp" },
+      })
     } catch (error: any) {
       return res.status(500).json({ success: false, message: error.message || "Failed to send test email" })
     }
@@ -510,7 +518,7 @@ export class EmailMarketingController {
     try {
       const org_id = req.user?.org_id
       if (!org_id) return res.status(401).json({ success: false, message: "Unauthorized" })
-      const data = await getListmonkStatus()
+      const data = await getListmonkStatus(org_id)
       return res.status(200).json({ success: true, data })
     } catch (error: any) {
       return res.status(500).json({ success: false, message: error.message || "Failed to check email engine" })

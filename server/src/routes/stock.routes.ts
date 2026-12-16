@@ -461,6 +461,10 @@ router.post(
   uploadApplicationFiles.single("file"),
   InstalledMachineController.bulkUploadInstalledMachinesRevised,
 );
+router.post(
+  "/installed-machines/bulk-delete",
+  InstalledMachineController.bulkDeleteInstalledMachines,
+);
 router.patch(
   "/installed-machines/:id",
   InstalledMachineController.updateInstalledMachine,

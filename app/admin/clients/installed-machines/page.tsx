@@ -894,6 +894,8 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
   const [machineSortBy, setMachineSortBy] = useState("installationDate_desc");
   const [machinePage, setMachinePage] = useState(1);
   const [exportingMachines, setExportingMachines] = useState(false);
+  const [selectedMachineIds, setSelectedMachineIds] = useState<string[]>([]);
+  const [bulkDeletingMachines, setBulkDeletingMachines] = useState(false);
   const machinePageSize = 20;
   const [selectedMachine, setSelectedMachine] =
     useState<InstalledMachine | null>(null);
@@ -1674,6 +1676,7 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
 
   useEffect(() => {
     setMachinePage(1);
+    setSelectedMachineIds([]);
   }, [machineSearch, machineCategoryFilter, machineYearFilter]);
 
   const machineTotalPages = Math.max(
@@ -1689,6 +1692,19 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
     const start = (machinePage - 1) * machinePageSize;
     return filteredMachines.slice(start, start + machinePageSize);
   }, [filteredMachines, machinePage]);
+
+  const pagedMachineIds = useMemo(
+    () => pagedMachines.map((machine) => machine._id),
+    [pagedMachines],
+  );
+
+  const allPagedMachinesSelected =
+    pagedMachineIds.length > 0 &&
+    pagedMachineIds.every((id) => selectedMachineIds.includes(id));
+
+  const somePagedMachinesSelected =
+    pagedMachineIds.some((id) => selectedMachineIds.includes(id)) &&
+    !allPagedMachinesSelected;
 
   const canExportSearchResults =
     machineSearch.trim().length > 0 && filteredMachines.length > 0;
@@ -3144,16 +3160,79 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
     }
   };
 
+  const toggleMachineSelected = (id: string, checked?: boolean) => {
+    setSelectedMachineIds((prev) => {
+      const isSelected = prev.includes(id);
+      const nextChecked = typeof checked === "boolean" ? checked : !isSelected;
+      if (nextChecked) {
+        return isSelected ? prev : [...prev, id];
+      }
+      return prev.filter((value) => value !== id);
+    });
+  };
+
+  const toggleSelectAllPagedMachines = (checked: boolean) => {
+    setSelectedMachineIds((prev) => {
+      if (checked) {
+        return Array.from(new Set([...prev, ...pagedMachineIds]));
+      }
+      return prev.filter((id) => !pagedMachineIds.includes(id));
+    });
+  };
+
   const deleteMachine = async (id: string) => {
     if (!confirm("Are you sure you want to delete this machine?")) return;
     try {
       await stockApi.deleteInstalledMachine(id);
       setMachines((prev) => prev.filter((m) => m._id !== id));
       setSelectedMachine((prev) => (prev?._id === id ? null : prev));
+      setSelectedMachineIds((prev) => prev.filter((value) => value !== id));
       setServices((prev) => prev.filter((s) => s.machineId !== id));
     } catch (err: any) {
       console.error(err);
       alert(err?.message || "Failed to delete machine");
+    }
+  };
+
+  const bulkDeleteSelectedMachines = async () => {
+    if (isEngineerView || selectedMachineIds.length === 0) return;
+    const count = selectedMachineIds.length;
+    if (
+      !confirm(
+        `Delete ${count} selected machine${count === 1 ? "" : "s"}? This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    setBulkDeletingMachines(true);
+    try {
+      const res = await stockApi.bulkDeleteInstalledMachines(selectedMachineIds);
+      const deletedIds = Array.isArray(res?.data?.deletedIds)
+        ? (res.data.deletedIds as string[])
+        : selectedMachineIds;
+      const deletedSet = new Set(deletedIds.map(String));
+      setMachines((prev) => prev.filter((m) => !deletedSet.has(m._id)));
+      setSelectedMachine((prev) =>
+        prev && deletedSet.has(prev._id) ? null : prev,
+      );
+      setServices((prev) =>
+        prev.filter((s) => !deletedSet.has(String(s.machineId))),
+      );
+      setSelectedMachineIds([]);
+      toast({
+        title: "Machines deleted",
+        description:
+          res?.message ||
+          `Deleted ${deletedIds.length} machine${deletedIds.length === 1 ? "" : "s"}.`,
+      });
+    } catch (err: any) {
+      toast({
+        title: "Bulk delete failed",
+        description: err?.message || "Could not delete the selected machines.",
+        variant: "destructive",
+      });
+    } finally {
+      setBulkDeletingMachines(false);
     }
   };
 
@@ -4119,75 +4198,103 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
             <div className="lg:col-span-2">
               <Card className="overflow-hidden shadow-sm">
                 <CardHeader className="border-b bg-muted/30 pb-3">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-                    <div className="min-w-0 shrink-0">
-                      <CardTitle className="whitespace-nowrap text-base">
-                        Machines registry
-                      </CardTitle>
-                      <p className="text-sm text-muted-foreground">
-                        Showing {filteredMachines.length} of {machines.length} machines
-                      </p>
-                    </div>
-                    <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
-                      <select
-                        value={machineSortBy}
-                        onChange={(e) => setMachineSortBy(e.target.value)}
-                        className="w-full rounded border bg-background px-3 py-2 text-sm sm:w-48"
-                        aria-label="Sort machines"
+                  {!isEngineerView && selectedMachineIds.length > 0 ? (
+                    <div className="flex items-center justify-center py-1">
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        onClick={() => void bulkDeleteSelectedMachines()}
+                        disabled={bulkDeletingMachines}
                       >
-                        <option value="installationDate_desc">Newest Installed</option>
-                        <option value="installationDate_asc">Oldest Installed</option>
-                        <option value="name_asc">Machine Name (A-Z)</option>
-                        <option value="name_desc">Machine Name (Z-A)</option>
-                      </select>
-                      {(machineSortBy === "installationDate_desc" || machineSortBy === "installationDate_asc") && (
+                        <Trash2 className="mr-2 h-4 w-4" />
+                        {bulkDeletingMachines
+                          ? "Deleting..."
+                          : `Delete selected (${selectedMachineIds.length})`}
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                      <div className="min-w-0 shrink-0">
+                        <CardTitle className="whitespace-nowrap text-base">
+                          Machines registry
+                        </CardTitle>
+                        <p className="text-sm text-muted-foreground">
+                          Showing {filteredMachines.length} of {machines.length}{" "}
+                          machines
+                        </p>
+                      </div>
+                      <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
                         <select
-                          value={machineYearFilter}
-                          onChange={(e) => setMachineYearFilter(e.target.value)}
-                          className="w-full rounded border bg-background px-3 py-2 text-sm sm:w-32"
-                          aria-label="Filter by installation year"
+                          value={machineSortBy}
+                          onChange={(e) => setMachineSortBy(e.target.value)}
+                          className="w-full rounded border bg-background px-3 py-2 text-sm sm:w-48"
+                          aria-label="Sort machines"
                         >
-                          <option value="">All Years</option>
-                          {machineYearOptions.map((year) => (
-                            <option key={year} value={year}>
-                              {year}
+                          <option value="installationDate_desc">
+                            Newest Installed
+                          </option>
+                          <option value="installationDate_asc">
+                            Oldest Installed
+                          </option>
+                          <option value="name_asc">Machine Name (A-Z)</option>
+                          <option value="name_desc">Machine Name (Z-A)</option>
+                        </select>
+                        {(machineSortBy === "installationDate_desc" ||
+                          machineSortBy === "installationDate_asc") && (
+                          <select
+                            value={machineYearFilter}
+                            onChange={(e) =>
+                              setMachineYearFilter(e.target.value)
+                            }
+                            className="w-full rounded border bg-background px-3 py-2 text-sm sm:w-32"
+                            aria-label="Filter by installation year"
+                          >
+                            <option value="">All Years</option>
+                            {machineYearOptions.map((year) => (
+                              <option key={year} value={year}>
+                                {year}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <select
+                          value={machineCategoryFilter}
+                          onChange={(e) =>
+                            setMachineCategoryFilter(e.target.value)
+                          }
+                          className="w-full rounded border bg-background px-3 py-2 text-sm sm:w-48"
+                          aria-label="Filter by machine type"
+                        >
+                          <option value="">All machines</option>
+                          {machineCategoryOptions.map((category) => (
+                            <option key={category} value={category}>
+                              {category}
                             </option>
                           ))}
                         </select>
-                      )}
-                      <select
-                        value={machineCategoryFilter}
-                        onChange={(e) => setMachineCategoryFilter(e.target.value)}
-                        className="w-full rounded border bg-background px-3 py-2 text-sm sm:w-48"
-                        aria-label="Filter by machine type"
-                      >
-                        <option value="">All machines</option>
-                        {machineCategoryOptions.map((category) => (
-                          <option key={category} value={category}>
-                            {category}
-                          </option>
-                        ))}
-                      </select>
-                      <Input
-                        placeholder="Search by machine, client, serial, asset tag..."
-                        value={machineSearch}
-                        onChange={(e) => setMachineSearch(e.target.value)}
-                        className="w-full sm:w-64"
-                      />
-                      {canExportSearchResults ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={handleExportSearchResults}
-                          disabled={exportingMachines}
-                          className="w-full sm:w-auto"
-                        >
-                          <Download className="mr-2 h-4 w-4" />
-                          {exportingMachines ? "Exporting..." : "Export Excel"}
-                        </Button>
-                      ) : null}
+                        <Input
+                          placeholder="Search by machine, client, serial, asset tag..."
+                          value={machineSearch}
+                          onChange={(e) => setMachineSearch(e.target.value)}
+                          className="w-full sm:w-64"
+                        />
+                        {canExportSearchResults ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={handleExportSearchResults}
+                            disabled={exportingMachines}
+                            className="w-full sm:w-auto"
+                          >
+                            <Download className="mr-2 h-4 w-4" />
+                            {exportingMachines
+                              ? "Exporting..."
+                              : "Export Excel"}
+                          </Button>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </CardHeader>
                 <CardContent className="p-0">
                   {machines.length === 0 ? (
@@ -4219,6 +4326,23 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                         <table className="w-full table-fixed text-[13px]">
                           <thead className="sticky top-0 z-10 bg-muted/80 text-left text-[11px] uppercase tracking-wide text-muted-foreground backdrop-blur">
                             <tr className="border-b">
+                              {!isEngineerView ? (
+                                <th className="w-10 px-3 py-3 font-medium">
+                                  <Checkbox
+                                    checked={
+                                      allPagedMachinesSelected
+                                        ? true
+                                        : somePagedMachinesSelected
+                                          ? "indeterminate"
+                                          : false
+                                    }
+                                    onCheckedChange={(checked) =>
+                                      toggleSelectAllPagedMachines(checked === true)
+                                    }
+                                    aria-label="Select all machines on this page"
+                                  />
+                                </th>
+                              ) : null}
                               <th className="px-3 py-3 font-medium w-[38%]">Machine</th>
                               <th className="px-3 py-3 font-medium w-[30%]">Client</th>
                               <th className="px-3 py-3 font-medium w-[16%]">Status</th>
@@ -4231,7 +4355,9 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                                 key={m._id}
                                 onClick={() => setSelectedMachine(m)}
                                 className={`cursor-pointer border-b align-top transition-colors hover:bg-muted/40 ${
-                                  selectedMachine?._id === m._id
+                                  selectedMachineIds.includes(m._id)
+                                    ? "bg-primary/5"
+                                    : selectedMachine?._id === m._id
                                     ? "bg-primary/10"
                                     : isCompanyOwnedPlan(m.ownershipPlan)
                                       ? companyOwnedSurfaceClass(m.ownershipPlan)
@@ -4240,6 +4366,20 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                                         : "bg-muted/20"
                                 }`}
                               >
+                                {!isEngineerView ? (
+                                  <td
+                                    className="px-3 py-2 align-top"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <Checkbox
+                                      checked={selectedMachineIds.includes(m._id)}
+                                      onCheckedChange={(checked) =>
+                                        toggleMachineSelected(m._id, checked === true)
+                                      }
+                                      aria-label={`Select ${m.productName}`}
+                                    />
+                                  </td>
+                                ) : null}
                                 <td className="px-3 py-2 align-top">
                                   <div className="min-w-0">
                                     <div
@@ -4366,19 +4506,36 @@ export default function InstalledMachinesPage({ isEngineerView = false }: { isEn
                             className={cn(
                               "hover:bg-slate-50",
                               companyOwnedSurfaceClass(m.ownershipPlan),
+                              selectedMachineIds.includes(m._id) && "ring-1 ring-primary/40",
                             )}
                             aria-label="View machine details"
                             onClick={() => setSelectedMachine(m)}
                           >
-                            <div className="flex justify-between items-start mb-2">
-                              <div>
-                                <h3 className="font-medium text-foreground">{m.productName}</h3>
-                                {m.serialNumber && <p className="text-xs text-muted-foreground mt-0.5">SN: {m.serialNumber}</p>}
-                                {isCompanyOwnedPlan(m.ownershipPlan) ? (
-                                  <p className="mt-0.5 text-[11px] font-medium text-emerald-700">
-                                    {ownershipPlanLabel(m.ownershipPlan)} · company owned
-                                  </p>
+                            <div className="flex justify-between items-start mb-2 gap-2">
+                              <div className="flex min-w-0 items-start gap-2">
+                                {!isEngineerView ? (
+                                  <div
+                                    className="pt-0.5"
+                                    onClick={(event) => event.stopPropagation()}
+                                  >
+                                    <Checkbox
+                                      checked={selectedMachineIds.includes(m._id)}
+                                      onCheckedChange={(checked) =>
+                                        toggleMachineSelected(m._id, checked === true)
+                                      }
+                                      aria-label={`Select ${m.productName}`}
+                                    />
+                                  </div>
                                 ) : null}
+                                <div className="min-w-0">
+                                  <h3 className="font-medium text-foreground">{m.productName}</h3>
+                                  {m.serialNumber && <p className="text-xs text-muted-foreground mt-0.5">SN: {m.serialNumber}</p>}
+                                  {isCompanyOwnedPlan(m.ownershipPlan) ? (
+                                    <p className="mt-0.5 text-[11px] font-medium text-emerald-700">
+                                      {ownershipPlanLabel(m.ownershipPlan)} · company owned
+                                    </p>
+                                  ) : null}
+                                </div>
                               </div>
                               <Badge variant="outline" className={`rounded-full px-2 py-0 text-[10px] capitalize ${machineStatusTone(m.status)}`}>
                                 {m.status || "active"}

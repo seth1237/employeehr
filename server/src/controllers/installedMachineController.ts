@@ -864,6 +864,66 @@ export class InstalledMachineController {
     }
   }
 
+  static async bulkDeleteInstalledMachines(
+    req: AuthenticatedRequest,
+    res: Response,
+  ) {
+    try {
+      const org_id = req.user?.org_id;
+      if (!org_id)
+        return res
+          .status(401)
+          .json({ success: false, message: "Unauthorized" });
+
+      const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+      const ids = Array.from(
+        new Set(
+          rawIds
+            .map((value: unknown) => String(value || "").trim())
+            .filter((value: string) => /^[0-9a-fA-F]{24}$/.test(value)),
+        ),
+      );
+      if (!ids.length) {
+        return res.status(400).json({
+          success: false,
+          message: "Select at least one machine to delete",
+        });
+      }
+
+      const machines = await InstalledMachine.find({
+        org_id,
+        _id: { $in: ids },
+      })
+        .select("_id serviceContractUrl")
+        .lean();
+      if (!machines.length) {
+        return res.status(404).json({
+          success: false,
+          message: "No matching machines found to delete",
+        });
+      }
+
+      const deleteIds = machines.map((row: any) => String(row._id));
+      await InstalledMachine.deleteMany({ org_id, _id: { $in: deleteIds } });
+      await Promise.all(
+        machines.map((row: any) =>
+          removeServiceContractFile(row.serviceContractUrl),
+        ),
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: `Deleted ${deleteIds.length} machine${deleteIds.length === 1 ? "" : "s"}`,
+        data: { deletedIds: deleteIds, deletedCount: deleteIds.length },
+      });
+    } catch (error: any) {
+      return res.status(500).json({
+        success: false,
+        message: error.message || "Failed to bulk delete machines",
+      });
+    }
+  }
+
   static async uploadServiceContract(
     req: AuthenticatedRequest,
     res: Response,

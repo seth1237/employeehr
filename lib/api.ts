@@ -1154,6 +1154,8 @@ export const stockApi = {
     client.patch<any>(`/api/stock/installed-machines/${id}`, data),
   deleteInstalledMachine: (id: string) =>
     client.delete<any>(`/api/stock/installed-machines/${id}`),
+  bulkDeleteInstalledMachines: (ids: string[]) =>
+    client.post<any>("/api/stock/installed-machines/bulk-delete", { ids }),
   uploadMachineServiceContract: async (
     id: string,
     file: File,

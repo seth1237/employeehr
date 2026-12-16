@@ -93,11 +93,16 @@ function tenantListmonkConfig(company: {
   }
 }
 
+/**
+ * Resolve Listmonk credentials for a tenant.
+ * Tenants without their own Listmonk setup must use company SMTP — do not fall back
+ * to the shared system Listmonk instance for marketing sends.
+ * System Listmonk is only returned when orgId is omitted (platform/admin checks).
+ */
 export async function resolveListmonkConfig(orgId?: string): Promise<ListmonkConfig | null> {
   if (orgId) {
     const company = await Company.findById(orgId).select("emailConfig.listmonk").lean()
-    const tenant = tenantListmonkConfig(company)
-    if (tenant) return tenant
+    return tenantListmonkConfig(company)
   }
   return systemListmonkConfig()
 }
@@ -106,7 +111,9 @@ export function isSystemListmonkConfigured() {
   return Boolean(systemListmonkConfig())
 }
 
+/** True only when this org has its own Listmonk credentials enabled. */
 export async function isListmonkEnabled(orgId?: string) {
+  if (!orgId) return Boolean(systemListmonkConfig())
   return Boolean(await resolveListmonkConfig(orgId))
 }
 
@@ -202,7 +209,14 @@ async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise
 
 export async function getListmonkStatus(orgId?: string): Promise<ListmonkEngineStatus> {
   const config = await resolveListmonkConfig(orgId)
-  if (!config) return { engine: "smtp", connected: false }
+  if (!config) {
+    return {
+      engine: "smtp",
+      connected: true,
+      source: undefined,
+      fromEmail: undefined,
+    }
+  }
   try {
     const connectedUrl = await resolveListmonkUrl(config)
     const fromEmail = await listmonkFromEmail(orgId || "", {}).catch(() => config.fromEmail)
@@ -432,8 +446,23 @@ export async function sendListmonkTest(params: {
 }) {
   const config = await resolveListmonkConfig(params.orgId)
   if (!config) throw new Error("Listmonk is not configured")
+  const to = extractMarketingEmail(params.to)
+  if (!to) throw new Error("A valid test email address is required")
+
   const templateId = await ensurePassthroughTemplate(config)
   const listId = await ensureTenantClientList(params.orgId)
+
+  // Listmonk only sends campaign tests to emails that already exist as subscribers.
+  // Gmail addresses often already exist from client sync; domain inboxes usually do not.
+  await upsertSubscriber(config, params.orgId, listId, {
+    email: to,
+    name: "Sample Clinic",
+    contactName: "Jane Doe",
+    contactRole: "Lab Manager",
+    location: "Nairobi",
+    key: `elevate-test:${to}`,
+  })
+
   const fromEmail = await smtpSafeFromEmail(params.orgId, params.fromEmail)
   const subject = `[TEST] ${toListmonkTemplate(params.subject)}`
   const body = toListmonkTemplate(params.html)
@@ -453,7 +482,7 @@ export async function sendListmonkTest(params: {
   )
   try {
     await listmonkRequest(config, "POST", `/api/campaigns/${campaign.id}/test`, {
-      subscribers: [params.to],
+      subscribers: [to],
       name: campaign.name,
       subject,
       lists: [listId],
